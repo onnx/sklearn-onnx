@@ -4,7 +4,7 @@ import numbers
 import numpy as np
 from scipy.sparse import isspmatrix
 from sklearn.svm import SVC, NuSVC, SVR, NuSVR, OneClassSVM
-from ..common._apply_operation import apply_cast, apply_less
+from ..common._apply_operation import apply_add, apply_cast, apply_less
 from ..common.data_types import BooleanTensorType, Int64TensorType, guess_proto_type
 from ..common._registration import register_converter
 from ..proto import onnx_proto
@@ -28,6 +28,9 @@ def convert_sklearn_svm_regressor(
     generated/sklearn.svm.NuSVR.html>`_,
     `OneClassSVM <https://scikit-learn.org/stable/
     modules/generated/sklearn.svm.OneClassSVM.html>`_.
+    For OneClassSVM, the ``score_samples=True`` converter option adds
+    the unshifted sample scores after the labels and decision function.
+
     The converted model in ONNX produces the same results as the
     original model except when probability=False:
     *onnxruntime* and *scikit-learn* do not return the same raw
@@ -125,6 +128,13 @@ def convert_sklearn_svm_regressor(
 
         svm_out = operator.output_full_names[1]
         apply_cast(scope, svm_out0, svm_out, container, to=proto_dtype)
+
+        if len(operator.outputs) == 3:
+            offset = scope.get_unique_variable_name("offset")
+            container.add_initializer(offset, proto_dtype, [1], op.offset_)
+            apply_add(
+                scope, [svm_out, offset], operator.output_full_names[2], container
+            )
 
         pred = scope.get_unique_variable_name("float_prediction")
         container.add_node("Sign", svm_out, pred, op_version=9)
@@ -329,7 +339,11 @@ def convert_sklearn_svm_classifier(
         container.add_node("Identity", [ovr_name.onnx_name], [output_name])
 
 
-register_converter("SklearnOneClassSVM", convert_sklearn_svm_regressor)
+register_converter(
+    "SklearnOneClassSVM",
+    convert_sklearn_svm_regressor,
+    options={"score_samples": [True, False]},
+)
 register_converter(
     "SklearnSVC",
     convert_sklearn_svm_classifier,
