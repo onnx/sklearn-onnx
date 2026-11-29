@@ -37,19 +37,25 @@ class TestDummyRegressorConverter(unittest.TestCase):
         X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float64)
         model = DummyRegressor(strategy="mean")
         model.fit(X, np.array([1.0, 2.0, 3.0]))
-        self._run_regressor_test(model, X, np.float64, "SklearnDummyRegressorMeanDouble")
+        self._run_regressor_test(
+            model, X, np.float64, "SklearnDummyRegressorMeanDouble"
+        )
 
     def test_dummy_regressor_median_float(self):
         X = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
         model = DummyRegressor(strategy="median")
         model.fit(X, np.array([1.0, 2.0, 10.0]))
-        self._run_regressor_test(model, X, np.float32, "SklearnDummyRegressorMedianFloat")
+        self._run_regressor_test(
+            model, X, np.float32, "SklearnDummyRegressorMedianFloat"
+        )
 
     def test_dummy_regressor_constant_float(self):
         X = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
         model = DummyRegressor(strategy="constant", constant=42.0)
         model.fit(X, np.array([1.0, 2.0, 3.0]))
-        self._run_regressor_test(model, X, np.float32, "SklearnDummyRegressorConstantFloat")
+        self._run_regressor_test(
+            model, X, np.float32, "SklearnDummyRegressorConstantFloat"
+        )
 
     def test_dummy_regressor_multioutput_float(self):
         X = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
@@ -93,13 +99,17 @@ class TestDummyClassifierConverter(unittest.TestCase):
         X = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
         model = DummyClassifier(strategy="prior")
         model.fit(X, np.array([0, 1, 2]))
-        self._run_classifier_test(model, X, np.float32, "SklearnDummyClassifierPriorFloat")
+        self._run_classifier_test(
+            model, X, np.float32, "SklearnDummyClassifierPriorFloat"
+        )
 
     def test_dummy_classifier_prior_double(self):
         X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float64)
         model = DummyClassifier(strategy="prior")
         model.fit(X, np.array([0, 1, 2]))
-        self._run_classifier_test(model, X, np.float64, "SklearnDummyClassifierPriorDouble")
+        self._run_classifier_test(
+            model, X, np.float64, "SklearnDummyClassifierPriorDouble"
+        )
 
     def test_dummy_classifier_most_frequent_float(self):
         X = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
@@ -121,7 +131,9 @@ class TestDummyClassifierConverter(unittest.TestCase):
         X = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
         model = DummyClassifier(strategy="prior")
         model.fit(X, np.array([0, 1, 1]))
-        self._run_classifier_test(model, X, np.float32, "SklearnDummyClassifierBinaryFloat")
+        self._run_classifier_test(
+            model, X, np.float32, "SklearnDummyClassifierBinaryFloat"
+        )
 
     def test_dummy_classifier_string_labels_float(self):
         X = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
