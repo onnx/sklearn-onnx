@@ -38,7 +38,9 @@ class TestSklearnBinarizer(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         self.assertTrue(model_onnx is not None)
-        dump_data_and_model(data, model, model_onnx, basename="SklearnBinarizer-SkipDim1")
+        dump_data_and_model(
+            data, model, model_onnx, basename="SklearnBinarizer-SkipDim1"
+        )
 
 
 if __name__ == "__main__":
