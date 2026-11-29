@@ -36,6 +36,46 @@ def _onnx120() -> bool:
 
 
 class TestSklearnTunedThresholdClassifierConverter(unittest.TestCase):
+    @unittest.skipUnless(
+        has_fixed_threshold_classifier(), "requires FixedThresholdClassifier"
+    )
+    def test_exported_decision_threshold(self):
+        from test_utils import InferenceSessionEx
+
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
+        from sklearn.svm import LinearSVC, SVC
+
+        for estimator in (
+            LogisticRegression(),
+            LinearSVC(),
+            SVC(),
+            SVC(probability=True, random_state=0),
+        ):
+            for pos_label in (0, 1):
+                with self.subTest(estimator=estimator, pos_label=pos_label):
+                    model = FixedThresholdClassifier(
+                        estimator,
+                        response_method="decision_function",
+                        threshold=0.5,
+                        pos_label=pos_label,
+                    ).fit(x, (x[:, 0] > 0).astype(np.int64))
+                    graph = to_onnx(
+                        model,
+                        x[:1],
+                        target_opset=18,
+                        options={id(model): {"zipmap": False}},
+                    )
+                    labels, scores = InferenceSessionEx(graph.SerializeToString()).run(
+                        None, {"X": x}
+                    )
+                    np.testing.assert_array_equal(labels, model.predict(x))
+                    if hasattr(estimator, "predict_proba"):
+                        np.testing.assert_allclose(
+                            scores, model.predict_proba(x), atol=1e-6
+                        )
+
     @unittest.skipIf(
         not has_tuned_theshold_classifier(),
         reason="TunedThresholdClassifierCV not available",
