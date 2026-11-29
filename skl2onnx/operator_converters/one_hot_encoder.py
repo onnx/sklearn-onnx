@@ -137,7 +137,16 @@ def convert_sklearn_one_hot_encoder(
             name = out_name
 
         attrs = {"name": scope.get_unique_operator_name("OneHotEncoder")}
-        attrs["zeros"] = 1 if ohe_op.handle_unknown == "ignore" else 0
+        attrs["zeros"] = int(
+            ohe_op.handle_unknown == "ignore"
+            or (
+                ohe_op.handle_unknown in ("infrequent_if_exist", "warn")
+                and (
+                    not ohe_op._infrequent_enabled
+                    or ohe_op.infrequent_categories_[index] is None
+                )
+            )
+        )
 
         if isinstance(inp_type, (Int64TensorType, Int32TensorType)):
             attrs["cats_int64s"] = categories.astype(np.int64)
@@ -171,12 +180,40 @@ def convert_sklearn_one_hot_encoder(
 
         ohe_output = scope.get_unique_variable_name(name + "out")
 
-        if "cats_int64s" in attrs:
-            # Let's cast this input in int64.
-            cast_feature = scope.get_unique_variable_name(name + "cast")
-            apply_cast(
-                scope, name, cast_feature, container, to=onnx_proto.TensorProto.INT64
+        if isinstance(inp_type, (FloatTensorType, DoubleTensorType)):
+            # Keep fractional values from aliasing a known integer category.
+            codes = scope.get_unique_variable_name("category_index")
+            double = isinstance(inp_type, DoubleTensorType)
+            sentinel = 0
+            used = set(attrs["cats_int64s"])
+            while sentinel in used:
+                sentinel += 1
+            integer = scope.get_unique_variable_name("integer_category")
+            restored = scope.get_unique_variable_name("restored_category")
+            fallback = scope.get_unique_variable_name("unknown_category")
+            proto = (
+                onnx_proto.TensorProto.DOUBLE
+                if double
+                else onnx_proto.TensorProto.FLOAT
             )
+            apply_cast(scope, name, integer, container, to=onnx_proto.TensorProto.INT64)
+            apply_cast(scope, integer, restored, container, to=proto)
+            diff = scope.get_unique_variable_name("category_difference")
+            container.add_node("Sub", [name, restored], diff)
+            # Equal on floating-point inputs requires opset 11. A boolean
+            # cast of the difference is false exactly for zero.
+            different = scope.get_unique_variable_name("different_category")
+            apply_cast(
+                scope, diff, different, container, to=onnx_proto.TensorProto.BOOL
+            )
+            container.add_initializer(
+                fallback, onnx_proto.TensorProto.INT64, [], [sentinel]
+            )
+            container.add_node("Where", [different, fallback, integer], codes)
+            name = codes
+        elif "cats_int64s" in attrs:
+            cast_feature = scope.get_unique_variable_name("cast")
+            apply_cast(scope, name, cast_feature, container, to=onnx_proto.TensorProto.INT64)
             name = cast_feature
 
         container.add_node(

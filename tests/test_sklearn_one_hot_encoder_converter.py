@@ -59,6 +59,21 @@ def skl12():
 
 
 class TestSklearnOneHotEncoderConverter(unittest.TestCase):
+    def test_exported_unknown_numeric_categories(self):
+        import numpy as np
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        train = np.array([[-1.0], [0.0], [1.0]], np.float32)
+        x = np.array([[-1.75], [0.0], [0.5], [5.0]], np.float32)
+        for mode in ("ignore", "infrequent_if_exist"):
+            model = OneHotEncoder(handle_unknown=mode).fit(train)
+            graph = to_onnx(model, train[:1], target_opset=18)
+            result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[
+                0
+            ]
+            np.testing.assert_array_equal(result, model.transform(x).toarray())
+
     @unittest.skipIf(
         pv.Version(ort_version) <= pv.Version("0.4.0"), reason="issues with shapes"
     )
