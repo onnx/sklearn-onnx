@@ -46,6 +46,19 @@ def max_categories_support():
 
 
 class TestSklearnOrdinalEncoderConverter(unittest.TestCase):
+    def test_exported_double_categories_and_missing(self):
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        train = np.array([[1], [1 + 2**-30], [np.nan]], np.float64)
+        x = np.array([[1], [1 + 2**-30], [1 + 2**-31], [np.nan]], np.float64)
+        model = OrdinalEncoder(
+            handle_unknown="use_encoded_value", unknown_value=-1
+        ).fit(train)
+        graph = to_onnx(model, train[:1], target_opset=18)
+        result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
+        np.testing.assert_allclose(result, model.transform(x), equal_nan=True)
+
     @unittest.skipIf(
         not ordinal_encoder_support(),
         reason="OrdinalEncoder was not available before 0.20",

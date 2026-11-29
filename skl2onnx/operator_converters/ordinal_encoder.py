@@ -32,6 +32,12 @@ def convert_sklearn_ordinal_encoder(
         else isinstance(ordinal_op.unknown_value, float)
         or np.isnan(ordinal_op.unknown_value)
     )
+    # A missing category may require a floating result even when the unknown
+    # category has an integral code.
+    if getattr(ordinal_op, "_missing_indices", {}) and np.issubdtype(
+        ordinal_op.dtype, np.floating
+    ):
+        use_float = True
     default_value = (
         None
         if ordinal_op.handle_unknown == "error"
@@ -44,7 +50,7 @@ def convert_sklearn_ordinal_encoder(
 
     ordinal_categories = ordinal_op.categories_
 
-    for categories in ordinal_categories:
+    for feature_index, categories in enumerate(ordinal_categories):
         if len(categories) == 0:
             continue
 
@@ -87,7 +93,11 @@ def convert_sklearn_ordinal_encoder(
                 input_idx += 1
 
         to = None
-        if isinstance(current_input.type, DoubleTensorType):
+        double_keys = (
+            isinstance(current_input.type, DoubleTensorType)
+            and container.target_opset >= 11
+        )
+        if isinstance(current_input.type, DoubleTensorType) and not double_keys:
             to = onnx_proto.TensorProto.FLOAT
         if isinstance(current_input.type, (Int16TensorType, Int32TensorType)):
             to = onnx_proto.TensorProto.INT64
@@ -121,7 +131,7 @@ def convert_sklearn_ordinal_encoder(
             attrs["keys_int64s"] = np.array(
                 [int(s) for s in categories], dtype=np.int64
             )
-        else:
+        elif not double_keys:
             attrs["keys_strings"] = np.array(
                 [str(s).encode("utf-8") for s in categories]
             )
@@ -129,16 +139,9 @@ def convert_sklearn_ordinal_encoder(
         # hanlde encoded_missing_value
         key = "values_floats" if use_float else "values_int64s"
         dtype = np.float32 if use_float else np.int64
-        if not np.isnan(ordinal_op.encoded_missing_value) and (
-            isinstance(categories[-1], float) and np.isnan(categories[-1])
-        ):
-            # sklearn always places np.nan as the last entry
-            # in its categories if it was in the training data
-            # => we simply add the 'ordinal_op.encoded_missing_value'
-            # as our last entry in 'values_int64s' if it was in the training data
-            encoded_missing_value = np.array(
-                [int(ordinal_op.encoded_missing_value)]
-            ).astype(dtype)
+        fitted_missing = feature_index in getattr(ordinal_op, "_missing_indices", {})
+        if fitted_missing:
+            encoded_missing_value = np.array([ordinal_op.encoded_missing_value], dtype=dtype)
 
             # handle max_categories or min_frequency
             if default_to_infrequent_mappings is not None:
@@ -170,14 +173,67 @@ def convert_sklearn_ordinal_encoder(
         result.append(scope.get_unique_variable_name("ordinal_output"))
         label_encoder_output = scope.get_unique_variable_name("label_encoder")
 
-        container.add_node(
-            "LabelEncoder",
-            feature_column.onnx_name,
-            label_encoder_output,
-            op_domain="ai.onnx.ml",
-            op_version=2,
-            **attrs,
-        )
+        if double_keys:
+            # LabelEncoder v2 only stores float32 keys. Compare the original
+            # values and reserve index zero for rows with no matching key.
+            keys = scope.get_unique_variable_name("double_keys")
+            values = scope.get_unique_variable_name("codes")
+            matches = scope.get_unique_variable_name("matches")
+            indicators = scope.get_unique_variable_name("indicators")
+            index = scope.get_unique_variable_name("category_index")
+            default = (
+                default_value
+                if default_value is not None
+                else (-0.0 if use_float else -1)
+            )
+            container.add_initializer(
+                keys,
+                onnx_proto.TensorProto.DOUBLE,
+                [len(categories) + 1],
+                np.r_[np.nan, categories],
+            )
+            container.add_initializer(
+                values,
+                onnx_proto.TensorProto.FLOAT
+                if use_float
+                else onnx_proto.TensorProto.INT64,
+                [len(categories) + 1],
+                np.r_[default, attrs[key]].astype(dtype),
+            )
+            container.add_node("Equal", [feature_column.onnx_name, keys], matches)
+            apply_cast(
+                scope, matches, indicators, container, to=onnx_proto.TensorProto.INT64
+            )
+            container.add_node("ArgMax", indicators, index, axis=1, keepdims=1)
+            container.add_node("Gather", [values, index], label_encoder_output)
+        else:
+            container.add_node(
+                "LabelEncoder",
+                feature_column.onnx_name,
+                label_encoder_output,
+                op_domain="ai.onnx.ml",
+                op_version=2,
+                **attrs,
+            )
+        if fitted_missing and isinstance(
+            feature_column.type, (FloatTensorType, DoubleTensorType)
+        ):
+            missing = scope.get_unique_variable_name("is_missing")
+            missing_code = scope.get_unique_variable_name("missing_code")
+            masked = scope.get_unique_variable_name("encoded_column")
+            container.add_node("IsNaN", feature_column.onnx_name, missing)
+            container.add_initializer(
+                missing_code,
+                onnx_proto.TensorProto.FLOAT
+                if use_float
+                else onnx_proto.TensorProto.INT64,
+                [],
+                encoded_missing_value,
+            )
+            container.add_node(
+                "Where", [missing, missing_code, label_encoder_output], masked
+            )
+            label_encoder_output = masked
         apply_reshape(
             scope,
             label_encoder_output,
