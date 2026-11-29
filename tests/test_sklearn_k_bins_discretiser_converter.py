@@ -18,6 +18,24 @@ from test_utils import dump_data_and_model, TARGET_OPSET
 
 
 class TestSklearnKBinsDiscretiser(unittest.TestCase):
+    def test_exported_double_bin_boundary(self):
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        train = np.array([[0], [1], [2]], np.float64)
+        x = np.array([[np.nextafter(1.0, 0.0)], [1.0]], np.float64)
+        for encode in ("ordinal", "onehot-dense"):
+            model = KBinsDiscretizer(n_bins=2, strategy="uniform", encode=encode).fit(
+                train
+            )
+            graph = to_onnx(model, train[:1], target_opset=18)
+            result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[
+                0
+            ]
+            expected = model.transform(x)
+            self.assertEqual(result.dtype, expected.dtype)
+            np.testing.assert_array_equal(result, expected)
+
     @unittest.skipIf(
         KBinsDiscretizer is None,
         reason="KBinsDiscretizer available since 0.20",
