@@ -157,8 +157,9 @@ jobs:
           # python tests/benchmark.py
 
       - name: build
-        run: pip wheel .
+        run: python -m pip wheel . --no-deps --wheel-dir dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          path: ./dist/**
+          name: wheel-linux-${{ strategy.job-index }}
+          path: dist/*.whl
