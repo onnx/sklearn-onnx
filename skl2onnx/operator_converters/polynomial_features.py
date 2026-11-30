@@ -31,6 +31,8 @@ def convert_sklearn_polynomial_features(
             n_features, op.degree, op.interaction_only, op.include_bias
         )
 
+    input_type = operator.inputs[0].type._get_element_onnx_type()
+    product_type = TensorProto.DOUBLE if input_type == TensorProto.INT64 else input_type
     unit_name = None
     last_feat = None
     for i, comb in enumerate(combinations):
@@ -65,7 +67,7 @@ def convert_sklearn_polynomial_features(
                     col_name,
                     float_col_name,
                     container,
-                    to=onnx_proto.TensorProto.FLOAT,
+                    to=product_type,
                 )
                 reduce_prod_input = float_col_name
 
@@ -98,7 +100,7 @@ def convert_sklearn_polynomial_features(
             "ConstantOfShape",
             shape_name,
             unit_name,
-            value=make_tensor("ONE", TensorProto.FLOAT, [1], [1.0]),
+            value=make_tensor("ONE", product_type, [1], [1.0]),
             op_version=9,
         )
 
