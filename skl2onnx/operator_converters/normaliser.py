@@ -51,9 +51,12 @@ def convert_sklearn_normalizer(
         container,
         norm=norm,
         # Integral rows cannot have a nonzero norm below the epsilon guard.
-        # Floating rows need the guarded decomposition, including float32.
+        # The zero-row guard in the decomposition requires opset 9.
         use_float=use_float
-        and not isinstance(operator.inputs[0].type, FloatTensorType),
+        and (
+            container.target_opset < 9
+            or not isinstance(operator.inputs[0].type, FloatTensorType)
+        ),
         dtype=np.float32 if use_float else np.float64,
     )
 

@@ -31,6 +31,21 @@ class TestSklearnNormalizerConverter(unittest.TestCase):
             ]
             np.testing.assert_allclose(result, model.transform(x), atol=0)
 
+    def test_zero_row_old_opsets(self):
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        x = numpy.array([[0, 0], [3, 4]], dtype=numpy.float32)
+        for opset in (7, 8):
+            for norm in ("l1", "l2"):
+                with self.subTest(opset=opset, norm=norm):
+                    model = Normalizer(norm=norm).fit(x)
+                    graph = to_onnx(model, x[:1], target_opset=opset)
+                    result = InferenceSessionEx(graph.SerializeToString()).run(
+                        None, {"X": x}
+                    )[0]
+                    numpy.testing.assert_allclose(result, model.transform(x))
+
     def test_model_normalizer(self):
         model = Normalizer(norm="l2")
         x = numpy.random.randn(10, 1).astype(numpy.int64)
