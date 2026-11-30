@@ -126,7 +126,7 @@ def convert_sklearn_gradient_boosting_classifier(
         **attrs,
     )
 
-    if op.loss == "exponential":
+    if op.loss == "exponential" and not options.get("raw_scores"):
         scale_name = scope.get_unique_variable_name("scale2")
         scaled_logits = scope.get_unique_variable_name("scaled_logits")
 

@@ -6,7 +6,7 @@ import numpy as np
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
-from ..common.data_types import Int64TensorType
+from ..common.data_types import DoubleTensorType, Int64TensorType
 from ..common._apply_operation import apply_cast, apply_reshape
 from .._supported_operators import sklearn_operator_name_map
 from ..proto import onnx_proto
@@ -118,13 +118,17 @@ def _convert_threshold_classifier(
         container.add_node("Neg", pos_proba_flat_name, signed_score)
         pos_proba_flat_name = signed_score
 
-    # Compare with threshold: is_positive = (pos_proba >= threshold).
-    # Use float32 for the threshold since classifier probabilities are always
-    # output as float32 regardless of the declared output type.
+    comparison_type = onnx_proto.TensorProto.FLOAT
+    if isinstance(operator.inputs[0].type, DoubleTensorType):
+        # Some classifiers still produce float scores for double inputs.
+        comparison_type = onnx_proto.TensorProto.DOUBLE
+        wide_score = scope.get_unique_variable_name("comparison_score")
+        apply_cast(
+            scope, pos_proba_flat_name, wide_score, container, to=comparison_type
+        )
+        pos_proba_flat_name = wide_score
     threshold_name = scope.get_unique_variable_name("threshold")
-    container.add_initializer(
-        threshold_name, onnx_proto.TensorProto.FLOAT, [], [float(threshold)]
-    )
+    container.add_initializer(threshold_name, comparison_type, [], [float(threshold)])
     is_pos_name = scope.get_unique_variable_name("is_positive")
     container.add_node(
         "GreaterOrEqual",

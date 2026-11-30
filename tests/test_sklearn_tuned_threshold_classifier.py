@@ -76,6 +76,38 @@ class TestSklearnTunedThresholdClassifierConverter(unittest.TestCase):
                             scores, model.predict_proba(x), atol=1e-6
                         )
 
+    @unittest.skipUnless(
+        has_fixed_threshold_classifier(), "requires FixedThresholdClassifier"
+    )
+    def test_decision_threshold_score_types(self):
+        from sklearn.ensemble import GradientBoostingClassifier
+        from sklearn.model_selection import FixedThresholdClassifier
+        from test_utils import InferenceSessionEx
+
+        for estimator, dtype in (
+            (LogisticRegression(), np.float64),
+            (
+                GradientBoostingClassifier(loss="exponential", random_state=0),
+                np.float32,
+            ),
+        ):
+            with self.subTest(estimator=estimator):
+                x = np.linspace(-2, 2, 40, dtype=dtype).reshape(-1, 1)
+                model = FixedThresholdClassifier(
+                    estimator, threshold=0.0, response_method="decision_function"
+                ).fit(x, (x[:, 0] > 0).astype(np.int64))
+                graph = to_onnx(
+                    model,
+                    x[:1],
+                    target_opset=18,
+                    options={id(model): {"zipmap": False}},
+                )
+                labels, proba = InferenceSessionEx(graph.SerializeToString()).run(
+                    None, {"X": x}
+                )
+                np.testing.assert_array_equal(labels, model.predict(x))
+                np.testing.assert_allclose(proba, model.predict_proba(x), atol=1e-6)
+
     @unittest.skipIf(
         not has_tuned_theshold_classifier(),
         reason="TunedThresholdClassifierCV not available",
