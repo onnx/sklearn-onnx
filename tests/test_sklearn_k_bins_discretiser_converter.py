@@ -23,18 +23,25 @@ class TestSklearnKBinsDiscretiser(unittest.TestCase):
         from test_utils import InferenceSessionEx
 
         train = np.array([[0], [1], [2]], np.float64)
-        x = np.array([[np.nextafter(1.0, 0.0)], [1.0]], np.float64)
         for encode in ("ordinal", "onehot-dense"):
-            model = KBinsDiscretizer(n_bins=2, strategy="uniform", encode=encode).fit(
-                train
-            )
-            graph = to_onnx(model, train[:1], target_opset=18)
-            result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[
-                0
-            ]
-            expected = model.transform(x)
-            self.assertEqual(result.dtype, expected.dtype)
-            np.testing.assert_array_equal(result, expected)
+            for input_type, dtype in (
+                (np.float64, None),
+                (np.float64, np.float32),
+                (np.float32, np.float64),
+            ):
+                with self.subTest(encode=encode, input_type=input_type, dtype=dtype):
+                    below = np.nextafter(input_type(1), input_type(0))
+                    x = np.array([[below], [1]], dtype=input_type)
+                    model = KBinsDiscretizer(
+                        n_bins=2, strategy="uniform", encode=encode, dtype=dtype
+                    ).fit(train)
+                    graph = to_onnx(model, x[:1], target_opset=18)
+                    result = InferenceSessionEx(graph.SerializeToString()).run(
+                        None, {"X": x}
+                    )[0]
+                    expected = model.transform(x)
+                    self.assertEqual(result.dtype, expected.dtype)
+                    np.testing.assert_array_equal(result, expected)
 
     @unittest.skipIf(
         KBinsDiscretizer is None,
