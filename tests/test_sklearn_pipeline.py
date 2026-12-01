@@ -101,6 +101,18 @@ class PipeConcatenateInput:
 
 
 class TestSklearnPipeline(unittest.TestCase):
+    def test_node_converter_doc_strings(self):
+        X = numpy.arange(8, dtype=numpy.float32).reshape(4, 2)
+        model = Pipeline(
+            [("scale", StandardScaler()), ("classify", LogisticRegression())]
+        ).fit(X, [0, 0, 1, 1])
+        converted = to_onnx(model, X[:1], target_opset=TARGET_OPSET)
+        sources = {node.op_type: node.doc_string for node in converted.graph.node}
+        self.assertEqual(sources["Scaler"], "SklearnScaler")
+        self.assertEqual(sources["LinearClassifier"], "SklearnLinearClassifier")
+        self.assertEqual(sources["ZipMap"], "SklearnZipMap")
+        self.assertTrue(all(sources.values()))
+
     @unittest.skipIf(
         onnx.defs.onnx_opset_version() < 26
         or pv.Version(ort_version) < pv.Version("1.30"),

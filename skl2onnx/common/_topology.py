@@ -965,6 +965,20 @@ class Scope:
                 v.type = alias
 
 
+def _document_converter(nodes, converter):
+    """Record a converter on its nodes, including nodes in control-flow graphs."""
+    for node in nodes:
+        node.doc_string = (
+            f"{node.doc_string}\n{converter}" if node.doc_string else converter
+        )
+        for attr in node.attribute:
+            if attr.type == onnx_proto.AttributeProto.GRAPH:
+                _document_converter(attr.g.node, converter)
+            elif attr.type == onnx_proto.AttributeProto.GRAPHS:
+                for graph in attr.graphs:
+                    _document_converter(graph.node, converter)
+
+
 class Topology:
     """
     Holds instances on :class:`Scope <skl2onnx.common._topology.Scope>` and
@@ -1151,7 +1165,17 @@ class Topology:
             "".join(str(i.is_fed) for i in operator.inputs),
             "".join(str(i.is_fed) for i in operator.outputs),
         )
+        first_node = len(container.nodes)
         conv(self.scopes[0], operator, container)
+        if isinstance(conv, _registration.RegisteredConverter):
+            converter = str(operator.type)
+        else:
+            converter = getattr(conv, "__qualname__", type(conv).__qualname__)
+        _document_converter(container.nodes[first_node:], converter)
+        # Function initializers become Constant nodes during serialization.
+        for function in container.local_functions.values():
+            if function._function_converter is None:
+                function._function_converter = converter
         logger.debug("[Conv] end - %r", operator)
 
     def call_shape_calculator(self, operator):
@@ -1612,6 +1636,9 @@ def make_model_from_container(
     # support that.
     if remove_identity:
         onnx_model = onnx_remove_node_identity(onnx_model)
+
+    if as_function and container._function_converter is not None:
+        _document_converter(onnx_model.node, container._function_converter)
 
     # process functions
     for key, cont in container.local_functions.items():

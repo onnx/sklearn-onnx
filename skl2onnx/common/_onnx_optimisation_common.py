@@ -71,7 +71,12 @@ def _apply_remove_node_fct_node(fct, node, recursive, debug_info):
             new_atts.append(att)
     if modified > 0:
         new_node = _make_node(
-            node.op_type, node.input, node.output, name=node.name, attributes=new_atts
+            node.op_type,
+            node.input,
+            node.output,
+            name=node.name,
+            doc_string=node.doc_string,
+            attributes=new_atts,
         )
         return new_node
     return node
@@ -156,6 +161,7 @@ def _rename_node_input(onnx_node, old_name, new_name=None):
         outputs,
         name=onnx_node.name,
         domain=onnx_node.domain,
+        doc_string=onnx_node.doc_string,
         attributes=atts,
     )
     return node
@@ -249,6 +255,7 @@ def _rename_node_output(onnx_node, old_name, new_name):
         outputs,
         name=onnx_node.name,
         domain=onnx_node.domain,
+        doc_string=onnx_node.doc_string,
         attributes=atts,
     )
     return node
