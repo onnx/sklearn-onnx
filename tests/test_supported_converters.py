@@ -8,7 +8,6 @@ import subprocess
 import sys
 import textwrap
 import unittest
-import sys
 from unittest.mock import patch
 import numpy as np
 from sklearn.ensemble import GradientBoostingRegressor
