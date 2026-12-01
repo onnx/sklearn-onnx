@@ -398,6 +398,60 @@ class TestOnnxOperatorsIf(unittest.TestCase):
         res = sess.run(None, {"x1": x1, "x2": x2})
         assert_almost_equal(x1 + x1 * x2, res[0])
 
+    @ignore_warnings(category=DeprecationWarning)
+    def test_onnx_if_algebra_indirect_unnamed_alias_reserved(self):
+        # The first alias is the name the second, unnamed context operator
+        # would get by default ("Ad_C0"). The alias must be reserved before
+        # that operator is converted, otherwise both produce the same output.
+        opv = TARGET_OPSET
+        x1 = np.array([[0, 3], [7, 0]], dtype=np.float32)
+        x2 = np.array([[1, 0], [2, 0]], dtype=np.float32)
+
+        node_then = OnnxSub(
+            "Ad_C0", "other", output_names=["absxythen"], op_version=opv
+        )
+        node_then.set_onnx_name_prefix("then")
+        then_body = node_then.to_onnx(
+            {"Ad_C0": x1, "other": x1},
+            target_opset=opv,
+            outputs=[("absxythen", FloatTensorType())],
+        )
+        node_else = OnnxSub("x1", "x2", output_names=["absxyelse"], op_version=opv)
+        node_else.set_onnx_name_prefix("else")
+        else_body = node_else.to_onnx(
+            {"x1": x1, "x2": x2},
+            target_opset=opv,
+            outputs=[("absxyelse", FloatTensorType())],
+        )
+        del else_body.graph.input[:]
+        del then_body.graph.input[:]
+
+        cond = OnnxGreater(
+            OnnxReduceSum("x1", op_version=opv),
+            OnnxReduceSum("x2", op_version=opv),
+            op_version=opv,
+        )
+        ifnode = OnnxIf(
+            cond,
+            then_branch=then_body.graph,
+            else_branch=else_body.graph,
+            op_version=opv,
+            output_names=["y"],
+            global_context={
+                "Ad_C0": OnnxMul("x1", "x2", op_version=opv),
+                "other": OnnxAdd("x1", "x2", op_version=opv),
+            },
+        )
+        model_def = ifnode.to_onnx(
+            {"x1": x1, "x2": x2}, target_opset=opv, outputs=[("y", FloatTensorType())]
+        )
+
+        sess = InferenceSession(
+            model_def.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        res = sess.run(None, {"x1": x1, "x2": x2})
+        assert_almost_equal(x1 * x2 - (x1 + x2), res[0])
+
 
 if __name__ == "__main__":
     unittest.main()
