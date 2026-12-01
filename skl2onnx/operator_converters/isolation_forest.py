@@ -136,7 +136,7 @@ def convert_sklearn_isolation_forest(
     if norm == 0:
         # scikit-learn sets the normalized depth to zero when max_samples is 1.
         score_samples = OnnxAdd(
-            depth_sum,
+            OnnxMul(depth_sum, np.array([0], dtype=dtype), op_version=opv),
             np.array([-0.5], dtype=dtype),
             op_version=opv,
             output_names=output_names,

@@ -91,6 +91,27 @@ class TestSklearnIsolationForest(unittest.TestCase):
         self._check_outputs(model, model_onnx, test)
 
     @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    def test_isolation_forest_warm_start_single_sample(self):
+        # Refitting with warm_start keeps the first tree, trained on two
+        # samples, while max_samples_ becomes 1. scikit-learn then returns
+        # -0.5 whatever depth the retained tree reaches.
+        train = np.array([[0.0], [1.0]], dtype=np.float32)
+        test = np.array([[0.0], [1.0], [0.5], [10.0]], dtype=np.float32)
+        model = IsolationForest(
+            n_estimators=1, max_samples=2, warm_start=True, random_state=0
+        ).fit(train)
+        model.set_params(n_estimators=2, max_samples=1).fit(train)
+        self.assertEqual(model.max_samples_, 1)
+        self.assertGreater(model.estimators_[0].tree_.node_count, 1)
+        model_onnx = to_onnx(
+            model,
+            train,
+            options={"score_samples": True},
+            target_opset={"": TARGET_OPSET, "ai.onnx.ml": TARGET_OPSET_ML},
+        )
+        self._check_outputs(model, model_onnx, test)
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
     @unittest.skipIf(
         pv.Version(sklv2) < pv.Version("0.22.0"), reason="tree structure is different."
     )
