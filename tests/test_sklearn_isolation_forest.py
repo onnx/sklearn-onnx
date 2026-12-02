@@ -114,12 +114,17 @@ class TestSklearnIsolationForest(unittest.TestCase):
     @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
     def test_isolation_forest_constant_training_data(self):
         # Every tree is a single leaf, so scikit-learn scores every sample
-        # exactly -0.5 and the decision is 0 (inlier). Any rounding of the
-        # normalized depth above 1 makes the decision negative and flips
-        # the label.
+        # -0.5 and the decision is 0 up to its float64 rounding, which
+        # decides the label. Any other rounding of the normalized depth
+        # flips it.
         cases = [
             (dict(n_estimators=1), np.ones((3, 1))),
+            (dict(n_estimators=41), np.ones((2, 1))),
+            (dict(n_estimators=100), np.ones((2, 1))),
             (dict(n_estimators=3, random_state=0), np.zeros((84, 1))),
+            # scikit-learn's decision is slightly negative for these.
+            (dict(n_estimators=41, random_state=0), np.zeros((84, 1))),
+            (dict(n_estimators=100, random_state=0), np.zeros((300, 2))),
         ]
         for dtype in (np.float32, np.float64):
             for params, train in cases:
@@ -135,8 +140,8 @@ class TestSklearnIsolationForest(unittest.TestCase):
                             "ai.onnx.ml": TARGET_OPSET_ML,
                         },
                     )
+                    # _check_outputs compares labels, decisions and scores.
                     got = self._check_outputs(model, model_onnx, train)
-                    self.assertEqual(got[0].ravel().tolist(), [1] * len(train))
                     assert_almost_equal(got[2].ravel(), -0.5)
 
     @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")

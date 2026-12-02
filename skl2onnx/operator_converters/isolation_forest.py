@@ -65,9 +65,9 @@ def convert_sklearn_isolation_forest(
     For every sample, scikit-learn sums over all trees the depth of the
     leaf the sample falls into, adjusted by the average path length of the
     training samples left in that leaf. That value only depends on the
-    leaf, so it is computed here once per leaf, divided by the
-    normalization factor and stored as the leaf weight of a single
-    *TreeEnsembleRegressor* which sums them over all trees. The graph
+    leaf, so it is computed here once per leaf, divided by the average
+    path length of *max_samples* and stored as the leaf weight of a single
+    *TreeEnsembleRegressor* which averages them over all trees. The graph
     size therefore does not grow with the number of trees.
     """
     op = operator.raw_operator
@@ -98,18 +98,21 @@ def convert_sklearn_isolation_forest(
         )
 
     # score_samples = -2 ** (-depth_sum / (n_estimators * c(max_samples)))
-    norm = len(op.estimators_) * _average_path_length([op.max_samples_])[0]
-    # The leaf weights are divided by norm before being stored as float32,
-    # so the ensemble directly returns the normalized depth. Rounding the
-    # raw depth and dividing afterwards would move scores such as -0.5 away
-    # from scikit-learn's value and flip the label when the decision is 0.
+    norm = _average_path_length([op.max_samples_])[0]
+    # The leaf weights are divided by c(max_samples) before being stored as
+    # float32 and the ensemble averages them over the trees, so it directly
+    # returns the normalized depth. A leaf holding max_samples training
+    # samples then gets a weight of exactly 1. Rounding the raw depth, or
+    # summing fractions such as 1 / n_estimators, would move scores such
+    # as -0.5 away from scikit-learn's value and flip the label when the
+    # decision is 0.
     # scikit-learn sets the normalized depth to zero when norm is 0.
     scale = 1.0 / norm if norm != 0 else 0.0
 
     attrs = get_default_tree_regressor_attribute_pairs()
     attrs["n_targets"] = 1
     attrs["post_transform"] = "NONE"
-    attrs["aggregate_function"] = "SUM"
+    attrs["aggregate_function"] = "AVERAGE"
     for tree_id, (estimator, features) in enumerate(
         zip(op.estimators_, op.estimators_features_)
     ):
@@ -127,7 +130,7 @@ def convert_sklearn_isolation_forest(
         ]
         # Leaf weight: depth of the leaf + average path length of the
         # training samples in the leaf - 1, as in
-        # IsolationForest._compute_score_samples, divided by norm.
+        # IsolationForest._compute_score_samples, divided by c(max_samples).
         leaf_values = (
             _node_depths(tree) + _average_path_length(tree.n_node_samples) - 1.0
         ) * scale
@@ -140,13 +143,33 @@ def convert_sklearn_isolation_forest(
         norm_depth = OnnxCast(norm_depth, to=proto_dtype, op_version=opv)
 
     output_names = outputs[2].full_name if options["score_samples"] else None
-    if norm == 0:
-        # scikit-learn sets the normalized depth to zero when max_samples is 1.
+    if norm == 0 or all(e.tree_.node_count == 1 for e in op.estimators_):
+        # Every sample gets the same score: either scikit-learn sets the
+        # normalized depth to zero (max_samples is 1) or every tree is a
+        # single leaf (constant training data). The decision is then close
+        # to 0 and its sign depends on scikit-learn's float64 rounding, so
+        # score and decision are computed here the same way and stored as
+        # constants.
+        if norm == 0:
+            score = -0.5
+        else:
+            depths = 0.0
+            for estimator in op.estimators_:
+                n_root = estimator.tree_.n_node_samples[:1]
+                depths += 1.0 + _average_path_length(n_root)[0] - 1.0
+            score = -(2.0 ** (-depths / (len(op.estimators_) * norm)))
+        zeros = OnnxMul(norm_depth, np.array([0], dtype=dtype), op_version=opv)
         score_samples = OnnxAdd(
-            OnnxMul(norm_depth, np.array([0], dtype=dtype), op_version=opv),
-            np.array([-0.5], dtype=dtype),
+            zeros,
+            np.array([score], dtype=dtype),
             op_version=opv,
             output_names=output_names,
+        )
+        decision = OnnxAdd(
+            zeros,
+            np.array([score - op.offset_], dtype=dtype),
+            op_version=opv,
+            output_names=outputs[1].full_name,
         )
     else:
         neg_depth = OnnxNeg(norm_depth, op_version=opv)
@@ -155,14 +178,13 @@ def convert_sklearn_isolation_forest(
             op_version=opv,
             output_names=output_names,
         )
-
-    # decision_function = score_samples - offset_
-    decision = OnnxAdd(
-        score_samples,
-        np.array([-op.offset_], dtype=dtype),
-        op_version=opv,
-        output_names=outputs[1].full_name,
-    )
+        # decision_function = score_samples - offset_
+        decision = OnnxAdd(
+            score_samples,
+            np.array([-op.offset_], dtype=dtype),
+            op_version=opv,
+            output_names=outputs[1].full_name,
+        )
     decision.set_onnx_name_prefix("dec")
 
     # predict = -1 for outliers (decision < 0), 1 otherwise
