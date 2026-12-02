@@ -39,13 +39,17 @@ class TestSklearnPowerTransformer(unittest.TestCase):
         for method in ("box-cox", "yeo-johnson"):
             for standardize in (True, False):
                 with self.subTest(method=method, standardize=standardize):
-                    model = PowerTransformer(method=method, standardize=standardize).fit(train)
+                    model = PowerTransformer(
+                        method=method, standardize=standardize
+                    ).fit(train)
                     graph = to_onnx(model, train[:1], target_opset=TARGET_OPSET)
                     session = InferenceSession(
                         graph.SerializeToString(), providers=["CPUExecutionProvider"]
                     )
                     (got,) = session.run(None, {session.get_inputs()[0].name: x})
-                    np.testing.assert_allclose(got, model.transform(x), rtol=1e-5, atol=1e-6)
+                    np.testing.assert_allclose(
+                        got, model.transform(x), rtol=1e-5, atol=1e-6
+                    )
 
     @unittest.skipIf(PowerTransformer is None, "Problems with import occurred")
     def test_powertransformer_yeo_johnson_positive_without_scaler(self):
