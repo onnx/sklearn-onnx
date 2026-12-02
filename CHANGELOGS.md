@@ -2,9 +2,16 @@
 
 ## 1.21.0
 
+* Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
+  skl2onnx still imports with scikit-learn 1.10, which removes them
+  [#1286](https://github.com/onnx/sklearn-onnx/issues/1286)
 * Fix KNNImputer conversion failing at inference when a row has only missing values
+* Fix OrdinalEncoder infrequent category mappings for multiple features in one
+  input tensor
 * Preserve reordered and repeated columns when a ColumnTransformer selects as many
   columns as its input width [#1281](https://github.com/onnx/sklearn-onnx/issues/1281)
+* Preserve signed int64 class labels when converting classifiers with an explicit
+  class lookup, including LogisticRegression with double inputs
 * Fix HistGradientBoostingRegressor conversion with `loss='poisson'` or `loss='gamma'`:
   the converted model returned the raw prediction instead of applying the exponential link
 * Fix Normalizer conversion for `norm='max'` (scikit-learn divides by the maximum

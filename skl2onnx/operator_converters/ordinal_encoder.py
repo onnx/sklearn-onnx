@@ -50,7 +50,7 @@ def convert_sklearn_ordinal_encoder(
 
     ordinal_categories = ordinal_op.categories_
 
-    for feature_index, categories in enumerate(ordinal_categories):
+    for feature_idx, categories in enumerate(ordinal_categories):
         if len(categories) == 0:
             continue
 
@@ -59,7 +59,7 @@ def convert_sklearn_ordinal_encoder(
             and ordinal_op._infrequent_enabled
         ):
             default_to_infrequent_mappings = ordinal_op._default_to_infrequent_mappings[
-                input_idx
+                feature_idx
             ]
         else:
             default_to_infrequent_mappings = None
@@ -139,9 +139,11 @@ def convert_sklearn_ordinal_encoder(
         # hanlde encoded_missing_value
         key = "values_floats" if use_float else "values_int64s"
         dtype = np.float32 if use_float else np.int64
-        fitted_missing = feature_index in getattr(ordinal_op, "_missing_indices", {})
+        fitted_missing = feature_idx in getattr(ordinal_op, "_missing_indices", {})
         if fitted_missing:
-            encoded_missing_value = np.array([ordinal_op.encoded_missing_value], dtype=dtype)
+            encoded_missing_value = np.array(
+                [ordinal_op.encoded_missing_value], dtype=dtype
+            )
 
             # handle max_categories or min_frequency
             if default_to_infrequent_mappings is not None:
@@ -194,9 +196,11 @@ def convert_sklearn_ordinal_encoder(
             )
             container.add_initializer(
                 values,
-                onnx_proto.TensorProto.FLOAT
-                if use_float
-                else onnx_proto.TensorProto.INT64,
+                (
+                    onnx_proto.TensorProto.FLOAT
+                    if use_float
+                    else onnx_proto.TensorProto.INT64
+                ),
                 [len(categories) + 1],
                 np.r_[default, attrs[key]].astype(dtype),
             )
@@ -224,9 +228,11 @@ def convert_sklearn_ordinal_encoder(
             container.add_node("IsNaN", feature_column.onnx_name, missing)
             container.add_initializer(
                 missing_code,
-                onnx_proto.TensorProto.FLOAT
-                if use_float
-                else onnx_proto.TensorProto.INT64,
+                (
+                    onnx_proto.TensorProto.FLOAT
+                    if use_float
+                    else onnx_proto.TensorProto.INT64
+                ),
                 [],
                 encoded_missing_value,
             )
