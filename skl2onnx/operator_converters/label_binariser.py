@@ -57,9 +57,7 @@ def convert_sklearn_label_binariser(
         zeros_tensor = np.full(
             (1, len(classes)), binariser_op.neg_label, dtype=np.int64
         )
-        unit_tensor = np.full(
-            (1, len(classes)), binariser_op.pos_label, dtype=np.int64
-        )
+        unit_tensor = np.full((1, len(classes)), binariser_op.pos_label, dtype=np.int64)
 
         classes_tensor_name = scope.get_unique_variable_name("classes_tensor")
         equal_condition_tensor_name = scope.get_unique_variable_name(
