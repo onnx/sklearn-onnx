@@ -31,6 +31,16 @@ from test_utils import dump_data_and_model, TARGET_OPSET
 
 
 class TestSklearnFeatureSelectionConverters(unittest.TestCase):
+    def test_variance_threshold_first_feature_only(self):
+        X = np.array([[1, 0], [2, 0], [3, 0]], dtype=np.float32)
+        model = VarianceThreshold().fit(X)
+        model_onnx = convert_sklearn(
+            model,
+            initial_types=[("input", FloatTensorType([None, 2]))],
+            target_opset=TARGET_OPSET,
+        )
+        dump_data_and_model(X, model, model_onnx, basename="SklearnSelectFirstFeature")
+
     def test_generic_univariate_select_int(self):
         model = GenericUnivariateSelect()
 
@@ -47,9 +57,7 @@ class TestSklearnFeatureSelectionConverters(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         self.assertTrue(model_onnx is not None)
-        dump_data_and_model(
-            X, model, model_onnx, basename="SklearnGenericUnivariateSelect"
-        )
+        dump_data_and_model(X, model, model_onnx, basename="SklearnGenericUnivariateSelect")
 
     def test_generic_univariate_select_kbest_int(self):
         model = GenericUnivariateSelect(mode="k_best", param=2)
@@ -67,9 +75,7 @@ class TestSklearnFeatureSelectionConverters(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         self.assertTrue(model_onnx is not None)
-        dump_data_and_model(
-            X, model, model_onnx, basename="SklearnGenericUnivariateSelect"
-        )
+        dump_data_and_model(X, model, model_onnx, basename="SklearnGenericUnivariateSelect")
 
     def test_rfe_int(self):
         model = RFE(estimator=SVR(kernel="linear"))
@@ -232,9 +238,7 @@ class TestSklearnFeatureSelectionConverters(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         self.assertTrue(model_onnx is not None)
-        dump_data_and_model(
-            X, model, model_onnx, basename="SklearnGenericUnivariateSelect"
-        )
+        dump_data_and_model(X, model, model_onnx, basename="SklearnGenericUnivariateSelect")
 
     def test_rfe_float(self):
         model = RFE(estimator=SVR(kernel="linear"))
