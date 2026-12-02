@@ -57,7 +57,9 @@ class TestSklearnFeatureSelectionConverters(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         self.assertTrue(model_onnx is not None)
-        dump_data_and_model(X, model, model_onnx, basename="SklearnGenericUnivariateSelect")
+        dump_data_and_model(
+            X, model, model_onnx, basename="SklearnGenericUnivariateSelect"
+        )
 
     def test_generic_univariate_select_kbest_int(self):
         model = GenericUnivariateSelect(mode="k_best", param=2)
@@ -75,7 +77,9 @@ class TestSklearnFeatureSelectionConverters(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         self.assertTrue(model_onnx is not None)
-        dump_data_and_model(X, model, model_onnx, basename="SklearnGenericUnivariateSelect")
+        dump_data_and_model(
+            X, model, model_onnx, basename="SklearnGenericUnivariateSelect"
+        )
 
     def test_rfe_int(self):
         model = RFE(estimator=SVR(kernel="linear"))
@@ -238,7 +242,9 @@ class TestSklearnFeatureSelectionConverters(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         self.assertTrue(model_onnx is not None)
-        dump_data_and_model(X, model, model_onnx, basename="SklearnGenericUnivariateSelect")
+        dump_data_and_model(
+            X, model, model_onnx, basename="SklearnGenericUnivariateSelect"
+        )
 
     def test_rfe_float(self):
         model = RFE(estimator=SVR(kernel="linear"))
