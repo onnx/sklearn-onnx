@@ -41,7 +41,6 @@ external = [
     "xgboost",
 ]
 lint = [
-    "black",
     "ruff",
 ]
 test = [
@@ -65,10 +64,6 @@ version = { attr = "skl2onnx.__version__" }
 dependencies = { file = "requirements.txt" }
 
 
-[tool.black]
-# Keep the existing formatting policy independent of the runtime minimum.
-target-version = ["py38"]
-
 [tool.ruff]
 # Keep the existing lint policy independent of the runtime minimum.
 target-version = "py38"
@@ -80,7 +75,8 @@ exclude = [
     "dist",
 ]
 
-line-length = 93
+# Formatter width, the same as black's default the code was formatted with.
+line-length = 88
 
 [tool.ruff.lint]
 select = [
@@ -108,6 +104,10 @@ select = [
     "W", # pycodestyle
     "YTT", # flake8-2020
 ]
+
+[tool.ruff.lint.pycodestyle]
+# Long-line limit for the linter (E501), unchanged from before.
+max-line-length = 93
 
 [tool.ruff.lint.per-file-ignores]
 "**" = [
