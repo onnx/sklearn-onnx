@@ -65,10 +65,10 @@ def convert_sklearn_isolation_forest(
     For every sample, scikit-learn sums over all trees the depth of the
     leaf the sample falls into, adjusted by the average path length of the
     training samples left in that leaf. That value only depends on the
-    leaf, so it is computed here once per leaf and stored as the leaf
-    weight of a single *TreeEnsembleRegressor* which sums them over all
-    trees. The graph size therefore does not grow with the number of
-    trees.
+    leaf, so it is computed here once per leaf, divided by the
+    normalization factor and stored as the leaf weight of a single
+    *TreeEnsembleRegressor* which sums them over all trees. The graph
+    size therefore does not grow with the number of trees.
     """
     op = operator.raw_operator
     outputs = operator.outputs
@@ -97,6 +97,15 @@ def convert_sklearn_isolation_forest(
             input_name, to=onnx_proto.TensorProto.FLOAT, op_version=opv
         )
 
+    # score_samples = -2 ** (-depth_sum / (n_estimators * c(max_samples)))
+    norm = len(op.estimators_) * _average_path_length([op.max_samples_])[0]
+    # The leaf weights are divided by norm before being stored as float32,
+    # so the ensemble directly returns the normalized depth. Rounding the
+    # raw depth and dividing afterwards would move scores such as -0.5 away
+    # from scikit-learn's value and flip the label when the decision is 0.
+    # scikit-learn sets the normalized depth to zero when norm is 0.
+    scale = 1.0 / norm if norm != 0 else 0.0
+
     attrs = get_default_tree_regressor_attribute_pairs()
     attrs["n_targets"] = 1
     attrs["post_transform"] = "NONE"
@@ -118,33 +127,29 @@ def convert_sklearn_isolation_forest(
         ]
         # Leaf weight: depth of the leaf + average path length of the
         # training samples in the leaf - 1, as in
-        # IsolationForest._compute_score_samples.
+        # IsolationForest._compute_score_samples, divided by norm.
         leaf_values = (
             _node_depths(tree) + _average_path_length(tree.n_node_samples) - 1.0
-        )
+        ) * scale
         attrs["target_weights"][first_leaf:] = [
             float(leaf_values[n]) for n in attrs["target_nodeids"][first_leaf:]
         ]
 
-    depth_sum = OnnxTreeEnsembleRegressor_1(input_name, op_version=1, **attrs)
+    norm_depth = OnnxTreeEnsembleRegressor_1(input_name, op_version=1, **attrs)
     if dtype == np.float64:
-        depth_sum = OnnxCast(depth_sum, to=proto_dtype, op_version=opv)
+        norm_depth = OnnxCast(norm_depth, to=proto_dtype, op_version=opv)
 
-    # score_samples = -2 ** (-depth_sum / (n_estimators * c(max_samples)))
-    norm = len(op.estimators_) * _average_path_length([op.max_samples_])[0]
     output_names = outputs[2].full_name if options["score_samples"] else None
     if norm == 0:
         # scikit-learn sets the normalized depth to zero when max_samples is 1.
         score_samples = OnnxAdd(
-            OnnxMul(depth_sum, np.array([0], dtype=dtype), op_version=opv),
+            OnnxMul(norm_depth, np.array([0], dtype=dtype), op_version=opv),
             np.array([-0.5], dtype=dtype),
             op_version=opv,
             output_names=output_names,
         )
     else:
-        neg_depth = OnnxMul(
-            depth_sum, np.array([-1.0 / norm], dtype=dtype), op_version=opv
-        )
+        neg_depth = OnnxNeg(norm_depth, op_version=opv)
         score_samples = OnnxNeg(
             OnnxPow(np.array([2], dtype=dtype), neg_depth, op_version=opv),
             op_version=opv,
