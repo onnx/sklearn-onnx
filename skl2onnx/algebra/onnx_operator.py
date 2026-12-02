@@ -1004,23 +1004,28 @@ class OnnxOperator:
 
         extra_outputs = []
         if other_outputs is not None:
-            extra_outputs.extend(other_outputs)
+            extra_outputs.extend((out, None) for out in other_outputs)
         if self.global_context is not None:
             for name, var in self.global_context.items():
-                if var.output_names is None:
-                    # The variable name is likely to be different.
-                    from .onnx_ops import OnnxIdentity
-
-                    var2 = OnnxIdentity(
-                        var, op_version=var.op_version, output_names=[name]
-                    )
-                else:
-                    var2 = var
-                extra_outputs.append(var2)
-        for out in extra_outputs:
+                # An unnamed variable gets another name: an Identity node
+                # exposes it under the name the subgraphs use.
+                alias = name if var.output_names is None else None
+                extra_outputs.append((var, alias))
+        for out, alias in extra_outputs:
             if not hasattr(out, "add_to"):
                 raise RuntimeError("Extra outputs must have method 'add_to'.")
             out.add_to(scope, container, run_converters=True)
+            if alias is not None:
+                # Reserve the alias before the next context entry is
+                # converted so that entry cannot generate the same name.
+                scope.get_unique_variable_name(alias)
+                container.add_node(
+                    "Identity",
+                    out.get_output_name(0),
+                    alias,
+                    name=scope.get_unique_operator_name("Identity"),
+                    op_version=out.op_version,
+                )
         logger.debug(
             "[Ops.to_onnx] %s id=%d extra_outputs=%r",
             self.__class__.__name__,

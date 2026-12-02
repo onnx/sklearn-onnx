@@ -2,6 +2,8 @@
 
 ## 1.21.0
 
+* Remove cyclic dependencies between converter and parser registration and between
+  algebra operators and their generated subclasses, preserving existing APIs.
 * Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
   skl2onnx still imports with scikit-learn 1.10, which removes them
   [#1286](https://github.com/onnx/sklearn-onnx/issues/1286)
