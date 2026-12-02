@@ -332,10 +332,11 @@ def convert_kernel(
         else:
             const = np.array([kernel.length_scale], dtype=dtype)
         X_scaled = OnnxDiv(X, const, op_version=op_version)
+        metric = "sqeuclidean" if type(kernel) is RBF else "euclidean"
         if x_train is None:
             dist = onnx_squareform_pdist(
                 X_scaled,
-                metric="sqeuclidean" if type(kernel) is RBF else "euclidean",
+                metric=metric,
                 dtype=dtype,
                 op_version=op_version,
             )
@@ -345,7 +346,7 @@ def convert_kernel(
                 dist = onnx_cdist(
                     X_scaled,
                     x_train_scaled,
-                    metric="sqeuclidean" if type(kernel) is RBF else "euclidean",
+                    metric=metric,
                     dtype=dtype,
                     op_version=op_version,
                 )
@@ -353,7 +354,7 @@ def convert_kernel(
                 dist = OnnxCDist(
                     X_scaled,
                     x_train_scaled,
-                    metric="sqeuclidean",
+                    metric=metric,
                     op_version=op_version,
                 )
             else:

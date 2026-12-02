@@ -127,6 +127,23 @@ THRESHOLD2 = "0.5.0"
 
 
 class TestSklearnGaussianProcessRegressor(unittest.TestCase):
+    def test_matern_cdist_distance(self):
+        X = np.array([[0.0], [1.0], [3.0]], dtype=np.float64)
+        query = np.array([[0.25], [2.5]], dtype=np.float64)
+        for kernel in (Matern(nu=0.5), Matern(nu=1.5), Matern(nu=2.5), RBF()):
+            with self.subTest(kernel=kernel):
+                model = GaussianProcessRegressor(kernel=kernel, optimizer=None).fit(
+                    X, [0.0, 1.0, -1.0]
+                )
+                graph = to_onnx(model, X[:1], options={id(model): {"optim": "cdist"}})
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                actual = session.run(None, {session.get_inputs()[0].name: query})[0]
+                np.testing.assert_allclose(
+                    actual.ravel(), model.predict(query), atol=1e-6
+                )
+
     def remove_dim1(self, arr):
         new_shape = tuple(v for v in arr.shape if v != 1)
         if new_shape != arr.shape:
