@@ -11,7 +11,7 @@ license = {text = "Apache License v2.0"}
 authors = [
     { name = "ONNX Contributors", email = "onnx-technical-discuss@lists.lfaidata.foundation" }
 ]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -19,8 +19,6 @@ classifiers = [
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -31,6 +29,33 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/onnx/sklearn-onnx"
 
+[project.optional-dependencies]
+build = [
+    "build",
+    "twine",
+    "wheel",
+]
+external = [
+    "lightgbm; sys_platform != 'darwin'",
+    "onnxmltools",
+    "xgboost",
+]
+lint = [
+    "ruff",
+]
+test = [
+    "jinja2",
+    "ndonnx",
+    "onnxruntime",
+    "onnxruntime-extensions; sys_platform != 'darwin' and sys_platform != 'win32'",
+    "onnxscript",
+    "pandas",
+    "py-cpuinfo",
+    "pybind11",
+    "pytest",
+    "pytest-cov",
+]
+
 [tool.setuptools.packages.find]
 include = ["skl2onnx*"]
 
@@ -40,6 +65,8 @@ dependencies = { file = "requirements.txt" }
 
 
 [tool.ruff]
+# Keep the existing lint policy independent of the runtime minimum.
+target-version = "py38"
 
 exclude = [
     ".eggs",
@@ -48,7 +75,8 @@ exclude = [
     "dist",
 ]
 
-line-length = 93
+# Formatter width, the same as black's default the code was formatted with.
+line-length = 88
 
 [tool.ruff.lint]
 select = [
@@ -76,6 +104,10 @@ select = [
     "W", # pycodestyle
     "YTT", # flake8-2020
 ]
+
+[tool.ruff.lint.pycodestyle]
+# Long-line limit for the linter (E501), unchanged from before.
+max-line-length = 93
 
 [tool.ruff.lint.per-file-ignores]
 "**" = [

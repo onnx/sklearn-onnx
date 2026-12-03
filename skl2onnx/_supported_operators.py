@@ -11,7 +11,6 @@ from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import (
     LogisticRegression,
     LogisticRegressionCV,
-    PassiveAggressiveClassifier,
     Perceptron,
     RidgeClassifier,
     RidgeClassifierCV,
@@ -40,7 +39,6 @@ from sklearn.linear_model import (
     MultiTaskLassoCV,
     OrthogonalMatchingPursuit,
     OrthogonalMatchingPursuitCV,
-    PassiveAggressiveRegressor,
     RANSACRegressor,
     Ridge,
     RidgeCV,
@@ -48,6 +46,15 @@ from sklearn.linear_model import (
     TheilSenRegressor,
 )
 
+try:
+    from sklearn.linear_model import (
+        PassiveAggressiveClassifier,
+        PassiveAggressiveRegressor,
+    )
+except ImportError:
+    # deprecated in sklearn 1.8, removed in 1.10
+    PassiveAggressiveClassifier = None
+    PassiveAggressiveRegressor = None
 try:
     from sklearn.linear_model import GammaRegressor
 except ImportError:
@@ -609,8 +616,9 @@ def update_registered_converter(
         and alias != sklearn_operator_name_map[model]
     ):
         warnings.warn(
-            "Model '{0}' was already registered under alias "
-            "'{1}'.".format(model, sklearn_operator_name_map[model]),
+            "Model '{0}' was already registered under alias '{1}'.".format(
+                model, sklearn_operator_name_map[model]
+            ),
             stacklevel=0,
         )
     sklearn_operator_name_map[model] = alias

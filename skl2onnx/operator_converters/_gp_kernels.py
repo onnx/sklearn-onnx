@@ -131,8 +131,9 @@ def convert_kernel_diag(
 def py_make_float_array(cst, dtype, as_tensor=False):
     if dtype not in (np.float32, np.float64):
         raise TypeError(
-            "A float array must be of dtype "
-            "np.float32 or np.float64 ({}).".format(dtype)
+            "A float array must be of dtype np.float32 or np.float64 ({}).".format(
+                dtype
+            )
         )
     if isinstance(cst, np.ndarray):
         res = cst.astype(dtype)
@@ -332,10 +333,11 @@ def convert_kernel(
         else:
             const = np.array([kernel.length_scale], dtype=dtype)
         X_scaled = OnnxDiv(X, const, op_version=op_version)
+        metric = "sqeuclidean" if type(kernel) is RBF else "euclidean"
         if x_train is None:
             dist = onnx_squareform_pdist(
                 X_scaled,
-                metric="sqeuclidean" if type(kernel) is RBF else "euclidean",
+                metric=metric,
                 dtype=dtype,
                 op_version=op_version,
             )
@@ -345,7 +347,7 @@ def convert_kernel(
                 dist = onnx_cdist(
                     X_scaled,
                     x_train_scaled,
-                    metric="sqeuclidean" if type(kernel) is RBF else "euclidean",
+                    metric=metric,
                     dtype=dtype,
                     op_version=op_version,
                 )
@@ -353,7 +355,7 @@ def convert_kernel(
                 dist = OnnxCDist(
                     X_scaled,
                     x_train_scaled,
-                    metric="sqeuclidean",
+                    metric=metric,
                     op_version=op_version,
                 )
             else:

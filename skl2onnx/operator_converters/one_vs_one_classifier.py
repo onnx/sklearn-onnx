@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import numpy as np
 from sklearn.base import is_regressor
 from ..proto import onnx_proto
 from ..common._registration import register_converter
+from ..common.utils_classifier import _finalize_converter_classes, get_label_classes
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
 from ..common._apply_operation import apply_cast, apply_concat, apply_reshape
@@ -153,7 +155,19 @@ def convert_one_vs_one_classifier(
     output_name = operator.outputs[1].full_name
     container.add_node("Identity", [ovr_name.onnx_name], [output_name])
 
-    container.add_node("ArgMax", "ovr_output", operator.outputs[0].full_name, axis=1)
+    winner = scope.get_unique_variable_name("winner")
+    container.add_node("ArgMax", ovr_name.onnx_name, winner, axis=1, keepdims=0)
+    classes = get_label_classes(scope, op)
+    if classes.dtype.kind in "buf":
+        classes = classes.astype(np.int64)
+    _finalize_converter_classes(
+        scope,
+        winner,
+        operator.outputs[0].full_name,
+        container,
+        classes,
+        proto_dtype,
+    )
 
 
 register_converter(
