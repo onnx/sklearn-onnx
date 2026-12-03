@@ -24,13 +24,21 @@ def append_missing_indicator(scope, container, operator, input_name, imputed_nam
         return
     mask = scope.get_unique_variable_name("missing_mask")
     missing = op.missing_values
-    if isinstance(missing, float) and np.isnan(missing):
+    if isinstance(missing, (float, np.floating)) and np.isnan(missing):
         container.add_node("IsNaN", [input_name], [mask])
     else:
+        input_type = guess_proto_type(operator.inputs[0].type)
+        if container.target_opset < 11 and input_type in (
+            onnx_proto.TensorProto.FLOAT,
+            onnx_proto.TensorProto.DOUBLE,
+            onnx_proto.TensorProto.FLOAT16,
+        ):
+            raise RuntimeError(
+                "Missing indicators for a numeric sentinel on floating-point inputs "
+                "require opset 11 or later."
+            )
         value = scope.get_unique_variable_name("missing_value")
-        container.add_initializer(
-            value, guess_proto_type(operator.inputs[0].type), [], [missing]
-        )
+        container.add_initializer(value, input_type, [], [missing])
         container.add_node("Equal", [input_name, value], [mask])
     indices = scope.get_unique_variable_name("indicator_features")
     container.add_initializer(

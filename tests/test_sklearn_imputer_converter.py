@@ -458,6 +458,20 @@ class TestSklearnImputerConverter(unittest.TestCase):
                 assert_almost_equal(model.transform(xt), got)
 
     @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
+    def test_simple_imputer_add_indicator_numeric_sentinel_needs_opset_11(self):
+        data = np.array([[1, -1], [2, 3]], dtype=np.float32)
+        model = SimpleImputer(missing_values=-1.0, add_indicator=True).fit(data)
+        for opset in (9, 10):
+            with self.subTest(opset=opset), self.assertRaisesRegex(
+                RuntimeError, "require opset 11 or later"
+            ):
+                convert_sklearn(
+                    model,
+                    initial_types=[("input", FloatTensorType([None, 2]))],
+                    target_opset=opset,
+                )
+
+    @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
     def test_simple_imputer_add_indicator_with_empty_features(self):
         for first_column in ([1, 2], [np.nan, np.nan]):
             with self.subTest(first_column=first_column):
