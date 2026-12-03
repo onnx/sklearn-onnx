@@ -3,6 +3,7 @@
 
 import numpy as np
 from ..proto import onnx_proto
+from ..common.utils_sklearn import imputer_feature_indices
 from ..common._registration import register_converter
 from ..common.data_types import Int64TensorType, StringTensorType
 from ..common._topology import Scope, Operator
@@ -20,6 +21,27 @@ def convert_sklearn_imputer(
     if not hasattr(op, "statistics_"):
         raise RuntimeError("Member statistics_ is not present, was the model fitted?")
 
+    concatenated_feature = concatenate_variables(scope, operator.inputs, container)
+    statistics = op.statistics_
+    indices = imputer_feature_indices(op)
+    if len(indices) != len(statistics):
+        index_name = scope.get_unique_variable_name("retained_columns")
+        container.add_initializer(
+            index_name, onnx_proto.TensorProto.INT64, [len(indices)], indices
+        )
+        selected = (
+            scope.get_unique_variable_name("selected")
+            if len(indices)
+            else operator.outputs[0].full_name
+        )
+        container.add_node(
+            "Gather", [concatenated_feature, index_name], selected, axis=1
+        )
+        if not len(indices):
+            return
+        concatenated_feature = selected
+        statistics = statistics[indices]
+
     if isinstance(operator.inputs[0].type, StringTensorType):
         if not isinstance(op.missing_values, (str, np.str_)):
             raise NotImplementedError(
@@ -30,13 +52,12 @@ def convert_sklearn_imputer(
         zero = scope.get_unique_variable_name("zero")
         container.add_initializer(zero, onnx_proto.TensorProto.INT64, [1], [0])
 
-        concatenated_feature = concatenate_variables(scope, operator.inputs, container)
         names = []
-        for i in range(op.statistics_.size):
+        for i in range(statistics.size):
             # loop on features
             fill_value = scope.get_unique_variable_name("fillvalue")
             if op.fill_value is None:
-                skl_fill_value = op.statistics_[i]
+                skl_fill_value = statistics[i]
             else:
                 skl_fill_value = op.fill_value
             container.add_node(
@@ -44,7 +65,7 @@ def convert_sklearn_imputer(
                 [zero],
                 [fill_value],
                 keys_int64s=[0],
-                values_strings=[op.statistics_[i]],
+                values_strings=[statistics[i]],
                 default_string=skl_fill_value,
                 op_domain="ai.onnx.ml",
                 op_version=2,
@@ -87,18 +108,18 @@ def convert_sklearn_imputer(
                 "Imputer cannot fill missing values with a string '%s'." % op.fill_value
             )
         if isinstance(operator.inputs[0].type, Int64TensorType):
-            attrs["imputed_value_int64s"] = op.statistics_.astype(np.int64)
+            attrs["imputed_value_int64s"] = statistics.astype(np.int64)
             use_int = True
-            delta = np.max(np.abs(attrs["imputed_value_int64s"] - op.statistics_))
+            delta = np.max(np.abs(attrs["imputed_value_int64s"] - statistics))
             if delta != 0:
                 raise RuntimeError(
                     "SimpleImputer takes integer as input but nan values are "
                     "replaced by float {} != {}.".format(
-                        attrs["imputed_value_int64s"], op.statistics_
+                        attrs["imputed_value_int64s"], statistics
                     )
                 )
         else:
-            attrs["imputed_value_floats"] = op.statistics_.astype(np.float32)
+            attrs["imputed_value_floats"] = statistics.astype(np.float32)
             use_int = False
 
         if isinstance(op.missing_values, str) and op.missing_values == "NaN":
@@ -116,7 +137,6 @@ def convert_sklearn_imputer(
                 "".format(op.missing_values)
             )
 
-        concatenated_feature = concatenate_variables(scope, operator.inputs, container)
         container.add_node(
             op_type,
             concatenated_feature,

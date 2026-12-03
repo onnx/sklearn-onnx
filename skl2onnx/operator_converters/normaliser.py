@@ -50,7 +50,13 @@ def convert_sklearn_normalizer(
         operator.outputs[0].full_name,
         container,
         norm=norm,
-        use_float=use_float,
+        # Integral rows cannot have a nonzero norm below the epsilon guard.
+        # The zero-row guard in the decomposition requires opset 9.
+        use_float=use_float
+        and (
+            container.target_opset < 9
+            or not isinstance(operator.inputs[0].type, FloatTensorType)
+        ),
         dtype=np.float32 if use_float else np.float64,
     )
 

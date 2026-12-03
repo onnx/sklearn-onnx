@@ -3,8 +3,21 @@
 import copy
 from collections import OrderedDict
 import warnings
+import numpy as np
+from packaging.version import Version
+from sklearn import __version__ as sklearn_version
+from sklearn.utils._mask import _get_mask
 from sklearn.base import BaseEstimator
 from sklearn.pipeline import Pipeline
+
+
+def imputer_feature_indices(imputer):
+    """Return the positions retained by a fitted SimpleImputer."""
+    if getattr(imputer, "keep_empty_features", False) or (
+        imputer.strategy == "constant" and Version(sklearn_version) < Version("1.8")
+    ):
+        return np.arange(len(imputer.statistics_), dtype=np.int64)
+    return np.flatnonzero(~_get_mask(imputer.statistics_, np.nan))
 
 
 def enumerate_model_names(model, prefix="", short=True):
