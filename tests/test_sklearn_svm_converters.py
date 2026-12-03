@@ -502,6 +502,28 @@ class TestSklearnSVM(unittest.TestCase):
         )
         dump_data_and_model(X, model, model_onnx, basename="SklearnBinOneClassSVM")
 
+    @unittest.skipIf(TARGET_OPSET < 9, reason="operator sign available since opset 9")
+    def test_oneclasssvm_score_samples(self):
+        model, X = self._fit_one_class_svm(OneClassSVM())
+        converted = convert_sklearn(
+            model,
+            initial_types=[("input", FloatTensorType([None, X.shape[1]]))],
+            options={id(model): {"score_samples": True}},
+            target_opset=TARGET_OPSET,
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        self.assertEqual(
+            [out.name for out in session.get_outputs()],
+            ["label", "scores", "score_samples"],
+        )
+        labels, decisions, samples = session.run(None, {"input": X})
+        self.assertEqual(samples.shape, (len(X), 1))
+        assert_almost_equal(labels.ravel(), model.predict(X))
+        assert_almost_equal(decisions.ravel(), model.decision_function(X), decimal=4)
+        assert_almost_equal(samples.ravel(), model.score_samples(X), decimal=4)
+
     def test_model_linear_svc_binary_class(self):
         model, X = self._fit_binary_classification(LinearSVC(max_iter=10000))
         model_onnx = convert_sklearn(

@@ -51,9 +51,15 @@ def convert_sklearn_sgd_oneclass_svm(
         broadcast=0,
     )
 
-    pred = scope.get_unique_variable_name("class_prediction")
-    container.add_node("Sign", output_names[1], pred, op_version=9)
-    apply_cast(scope, pred, output_names[0], container, to=onnx_proto.TensorProto.INT64)
+    zero = scope.get_unique_variable_name("zero_score")
+    one = scope.get_unique_variable_name("inlier")
+    minus = scope.get_unique_variable_name("outlier")
+    condition = scope.get_unique_variable_name("negative")
+    container.add_initializer(zero, proto_dtype, [], [0.0])
+    container.add_initializer(one, onnx_proto.TensorProto.INT64, [], [1])
+    container.add_initializer(minus, onnx_proto.TensorProto.INT64, [], [-1])
+    container.add_node("Less", [output_names[1], zero], condition)
+    container.add_node("Where", [condition, minus, one], output_names[0])
 
 
 register_converter("SklearnSGDOneClassSVM", convert_sklearn_sgd_oneclass_svm)
