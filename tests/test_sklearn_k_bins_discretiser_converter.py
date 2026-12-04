@@ -43,6 +43,27 @@ class TestSklearnKBinsDiscretiser(unittest.TestCase):
                     self.assertEqual(result.dtype, expected.dtype)
                     np.testing.assert_array_equal(result, expected)
 
+    def test_pipeline_preserves_discretizer_dtype(self):
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import StandardScaler
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        for input_type, dtype in ((np.float32, np.float64), (np.float64, np.float32)):
+            with self.subTest(input_type=input_type, dtype=dtype):
+                x = np.array([[0], [1], [2]], dtype=input_type)
+                model = make_pipeline(
+                    KBinsDiscretizer(
+                        n_bins=2, strategy="uniform", encode="ordinal", dtype=dtype
+                    ),
+                    StandardScaler(with_mean=False, with_std=False),
+                ).fit(x)
+                graph = to_onnx(model, x[:1], target_opset=18)
+                result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
+                expected = model.transform(x)
+                self.assertEqual(result.dtype, expected.dtype)
+                np.testing.assert_array_equal(result, expected)
+
     @unittest.skipIf(
         KBinsDiscretizer is None,
         reason="KBinsDiscretizer available since 0.20",
