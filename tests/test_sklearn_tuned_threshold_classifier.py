@@ -5,6 +5,8 @@ import numpy as np
 from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 from sklearn.utils._testing import ignore_warnings
 from skl2onnx import to_onnx
@@ -49,6 +51,7 @@ class TestSklearnTunedThresholdClassifierConverter(unittest.TestCase):
 
         for estimator in (
             LogisticRegression(),
+            make_pipeline(StandardScaler(), LogisticRegression()),
             LinearSVC(),
             SVC(),
             SVC(probability=True, random_state=0),

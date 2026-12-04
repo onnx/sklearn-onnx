@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-from copy import copy
+from copy import deepcopy
 
 import numpy as np
 from ..common._registration import register_converter
@@ -68,7 +68,7 @@ def _convert_threshold_classifier(
             )
         # Options are keyed by estimator identity. A separate conversion keeps
         # the public probability output while obtaining scores for the labels.
-        score_estimator = copy(estimator)
+        score_estimator = deepcopy(estimator)
         score_op = scope.declare_local_operator(op_type, score_estimator)
         score_op.inputs = operator.inputs
         raw = scope.declare_local_variable(
