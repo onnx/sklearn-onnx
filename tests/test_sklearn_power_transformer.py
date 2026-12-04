@@ -30,6 +30,28 @@ class TestSklearnPowerTransformer(unittest.TestCase):
     """Test cases for PowerTransform converter"""
 
     @unittest.skipIf(PowerTransformer is None, "Problems with import occurred")
+    def test_missing_values_survive_transform(self):
+        from onnxruntime import InferenceSession
+        from skl2onnx import to_onnx
+
+        train = np.array([[1], [2], [3], [5], [9]], dtype=np.float32)
+        x = np.array([[np.nan], [1], [2]], dtype=np.float32)
+        for method in ("box-cox", "yeo-johnson"):
+            for standardize in (True, False):
+                with self.subTest(method=method, standardize=standardize):
+                    model = PowerTransformer(
+                        method=method, standardize=standardize
+                    ).fit(train)
+                    graph = to_onnx(model, train[:1], target_opset=TARGET_OPSET)
+                    session = InferenceSession(
+                        graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    (got,) = session.run(None, {session.get_inputs()[0].name: x})
+                    np.testing.assert_allclose(
+                        got, model.transform(x), rtol=1e-5, atol=1e-6
+                    )
+
+    @unittest.skipIf(PowerTransformer is None, "Problems with import occurred")
     def test_powertransformer_yeo_johnson_positive_without_scaler(self):
         pt = PowerTransformer(standardize=False)
         data = np.array([[1, 2], [3, 2], [4, 5]], dtype=np.float32)

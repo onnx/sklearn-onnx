@@ -151,6 +151,9 @@ def convert_powertransformer(
     else:
         raise NotImplementedError("Method {} is not supported".format(op.method))
 
+    # Branch imputation can replace an input NaN with zero. Restore missing
+    # values before scaling using x - x (zero for every finite input).
+    y = OnnxAdd(y, zeros_, op_version=opv)
     y.set_onnx_name_prefix("pref")
 
     if op.standardize:
