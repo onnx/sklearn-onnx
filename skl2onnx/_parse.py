@@ -273,6 +273,10 @@ def _parse_sklearn_simple_model(scope, model, inputs, custom_parsers=None, alias
                 out_names = None
             this_operator.feature_names_out_ = out_names
         input_type = guess_tensor_type(inputs[0].type)
+        if alias == "SklearnKBinsDiscretizer" and model.dtype is not None:
+            input_type = (
+                DoubleTensorType() if model.dtype == np.float64 else FloatTensorType()
+            )
         variable = scope.declare_local_variable("variable", input_type)
         this_operator.outputs.append(variable)
 
