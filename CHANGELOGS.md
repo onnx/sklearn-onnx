@@ -22,6 +22,8 @@
   [#1267](https://github.com/onnx/sklearn-onnx/issues/1267)
 * Fix VotingClassifier and VotingRegressor conversion when `weights` is a list
   or an estimator is set to `'drop'`
+* Convert VotingClassifier with `flatten_transform=True`, the scikit-learn default
+  [#867](https://github.com/onnx/sklearn-onnx/issues/867)
 * QuadraticDiscriminantAnalysis: the label output is 1D (shape `(N,)`) like `predict`,
   it was `(1, N)`
 * SGDClassifier with `loss='modified_huber'`: the multiclass label follows the
