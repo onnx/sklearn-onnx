@@ -22,6 +22,7 @@ class TestSklearnLabelBinariser(unittest.TestCase):
         cases = [
             (np.array([1, 2, 3]), 16777217, -16777217),
             (np.array([[0, 1], [1, 0], [1, 1]]), 1, -2),
+            (np.array([[0, 2], [2, 0]]), 1, -2),
         ]
         for values, positive, negative in cases:
             x = values.astype(np.int64)

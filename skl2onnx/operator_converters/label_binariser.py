@@ -37,14 +37,14 @@ def convert_sklearn_label_binariser(
                 container,
                 to=onnx_proto.TensorProto.BOOL,
             )
-            positive = scope.get_unique_variable_name("positive")
             negative = scope.get_unique_variable_name("negative")
-            container.add_initializer(positive, onnx_proto.TensorProto.INT64, [], [1])
             container.add_initializer(
                 negative, onnx_proto.TensorProto.INT64, [], [binariser_op.neg_label]
             )
             container.add_node(
-                "Where", [indicator, positive, negative], operator.output_full_names
+                "Where",
+                [indicator, operator.inputs[0].full_name, negative],
+                operator.output_full_names,
             )
             return
         container.add_node(
