@@ -59,7 +59,9 @@ class TestSklearnKBinsDiscretiser(unittest.TestCase):
                     StandardScaler(with_mean=False, with_std=False),
                 ).fit(x)
                 graph = to_onnx(model, x[:1], target_opset=18)
-                result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
+                result = InferenceSessionEx(graph.SerializeToString()).run(
+                    None, {"X": x}
+                )[0]
                 expected = model.transform(x)
                 self.assertEqual(result.dtype, expected.dtype)
                 np.testing.assert_array_equal(result, expected)

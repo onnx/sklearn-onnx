@@ -164,7 +164,9 @@ def convert_sklearn_k_bins_discretiser(
                 desired_shape=(-1, op.n_bins_[i]),
             )
             if output_type == onnx_proto.TensorProto.DOUBLE:
-                apply_cast(scope, matrix, digitised_output_name[i], container, to=output_type)
+                apply_cast(
+                    scope, matrix, digitised_output_name[i], container, to=output_type
+                )
         else:
             apply_cast(
                 scope,
