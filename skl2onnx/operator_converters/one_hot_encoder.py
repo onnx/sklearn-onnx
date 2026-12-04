@@ -47,13 +47,13 @@ def convert_sklearn_one_hot_encoder(
         index_inputs = 0
 
         for index, cats in enumerate(ohe_op.categories_):
-            filtered_cats = ohe_op._compute_transformed_categories(index)
             n_cats = None
-            if ohe_op._infrequent_enabled and "infrequent_sklearn" in filtered_cats:
-                n_cats = len(filtered_cats) - 1
-                cats = np.hstack(
-                    [filtered_cats[:-1], [c for c in cats if c not in filtered_cats]]
-                )
+            if ohe_op._infrequent_enabled:
+                infrequent = ohe_op._infrequent_indices[index]
+                if infrequent is not None:
+                    frequent = np.delete(cats, infrequent)
+                    n_cats = len(frequent)
+                    cats = np.concatenate((frequent, cats[infrequent]))
             while sum(all_shapes[: index_inputs + 1]) <= index:
                 index_inputs += 1
             index_in_input = index - sum(all_shapes[:index_inputs])
@@ -101,11 +101,12 @@ def convert_sklearn_one_hot_encoder(
 
         enum_cats = []
         for index, cats in enumerate(ohe_op.categories_):
-            filtered_cats = ohe_op._compute_transformed_categories(index)
-            if ohe_op._infrequent_enabled and "infrequent_sklearn" in filtered_cats:
+            if (
+                ohe_op._infrequent_enabled
+                and ohe_op._infrequent_indices[index] is not None
+            ):
                 raise NotImplementedError(
-                    f"Infrequent categories are not implemented "
-                    f"{filtered_cats} != {cats}."
+                    f"Infrequent categories are not implemented for {cats}."
                 )
             enum_cats.append((True, index, inp.full_name, cats, inp.type, None))
 
@@ -137,15 +138,9 @@ def convert_sklearn_one_hot_encoder(
             name = out_name
 
         attrs = {"name": scope.get_unique_operator_name("OneHotEncoder")}
+        group_unknown = ohe_op.handle_unknown in ("infrequent_if_exist", "warn")
         attrs["zeros"] = int(
-            ohe_op.handle_unknown == "ignore"
-            or (
-                ohe_op.handle_unknown in ("infrequent_if_exist", "warn")
-                and (
-                    not ohe_op._infrequent_enabled
-                    or ohe_op.infrequent_categories_[index] is None
-                )
-            )
+            ohe_op.handle_unknown == "ignore" or (group_unknown and n_cats is None)
         )
 
         if isinstance(inp_type, (Int64TensorType, Int32TensorType)):
@@ -155,23 +150,55 @@ def convert_sklearn_one_hot_encoder(
                 [str(s).encode("utf-8") for s in categories]
             )
         elif isinstance(inp_type, (FloatTensorType, DoubleTensorType)):
-            # The converter checks that categories can be casted into
-            # integers. String is not allowed here.
-            # Input type is casted into int64.
+            # The ML OneHotEncoder consumes integer codes. Match the original
+            # floating values first, so fractions and out-of-range values never
+            # pass through a float-to-int cast. Index zero is the unknown code.
+            double = isinstance(inp_type, DoubleTensorType)
+            dtype = np.float64 if double else np.float32
+            proto = (
+                onnx_proto.TensorProto.DOUBLE
+                if double
+                else onnx_proto.TensorProto.FLOAT
+            )
+            lookup_keys = [np.nan]
             for c in categories:
-                try:
-                    ci = int(c)
-                except TypeError:
-                    raise RuntimeError(  # noqa: B904
-                        "Category '{}' cannot be casted into int.".format(c)
-                    )
-                if ci != c:
-                    raise RuntimeError(
-                        "Category %r is not an int64. "
-                        "The converter only supports string and int64 "
-                        "categories not %r." % (c, type(c))
-                    )
-            attrs["cats_int64s"] = categories.astype(np.int64)
+                if not (-(2**63) <= int(c) < 2**63 and int(c) == c):
+                    raise RuntimeError(f"Category {c!r} is not an int64.")
+                # A key that the input type cannot represent must never match.
+                key = dtype(c)
+                lookup_keys.append(key if int(key) == int(c) else np.nan)
+            keys = scope.get_unique_variable_name("category_keys")
+            container.add_initializer(keys, proto, [len(lookup_keys)], lookup_keys)
+            matches = scope.get_unique_variable_name("matches")
+            if container.target_opset >= 11:
+                container.add_node("Equal", [name, keys], matches)
+            else:
+                # Floating-point Equal is unavailable before opset 11.
+                diff = scope.get_unique_variable_name("difference")
+                different = scope.get_unique_variable_name("different")
+                container.add_node("Sub", [name, keys], diff)
+                apply_cast(
+                    scope, diff, different, container, to=onnx_proto.TensorProto.BOOL
+                )
+                container.add_node("Not", different, matches)
+            flags = scope.get_unique_variable_name("matched_categories")
+            apply_cast(
+                scope, matches, flags, container, to=onnx_proto.TensorProto.FLOAT
+            )
+            codes = scope.get_unique_variable_name("category_index")
+            container.add_node("ArgMax", flags, codes, axis=1, keepdims=1)
+            name = codes
+            attrs["cats_int64s"] = np.arange(1, len(categories) + 1, dtype=np.int64)
+            if n_cats is not None and group_unknown:
+                lookup = scope.get_unique_variable_name("category_codes")
+                name = scope.get_unique_variable_name("grouped_category")
+                container.add_initializer(
+                    lookup,
+                    onnx_proto.TensorProto.INT64,
+                    [len(categories) + 1],
+                    [n_cats + 1, *attrs["cats_int64s"]],
+                )
+                container.add_node("Gather", [lookup, codes], name)
         else:
             raise RuntimeError(
                 f"Input type {inp_type} is not supported for OneHotEncoder. "
@@ -180,40 +207,11 @@ def convert_sklearn_one_hot_encoder(
 
         ohe_output = scope.get_unique_variable_name(name + "out")
 
-        if isinstance(inp_type, (FloatTensorType, DoubleTensorType)):
-            # Keep fractional values from aliasing a known integer category.
-            codes = scope.get_unique_variable_name("category_index")
-            double = isinstance(inp_type, DoubleTensorType)
-            sentinel = 0
-            used = set(attrs["cats_int64s"])
-            while sentinel in used:
-                sentinel += 1
-            integer = scope.get_unique_variable_name("integer_category")
-            restored = scope.get_unique_variable_name("restored_category")
-            fallback = scope.get_unique_variable_name("unknown_category")
-            proto = (
-                onnx_proto.TensorProto.DOUBLE
-                if double
-                else onnx_proto.TensorProto.FLOAT
-            )
-            apply_cast(scope, name, integer, container, to=onnx_proto.TensorProto.INT64)
-            apply_cast(scope, integer, restored, container, to=proto)
-            diff = scope.get_unique_variable_name("category_difference")
-            container.add_node("Sub", [name, restored], diff)
-            # Equal on floating-point inputs requires opset 11. A boolean
-            # cast of the difference is false exactly for zero.
-            different = scope.get_unique_variable_name("different_category")
-            apply_cast(
-                scope, diff, different, container, to=onnx_proto.TensorProto.BOOL
-            )
-            container.add_initializer(
-                fallback, onnx_proto.TensorProto.INT64, [], [sentinel]
-            )
-            container.add_node("Where", [different, fallback, integer], codes)
-            name = codes
-        elif "cats_int64s" in attrs:
+        if isinstance(inp_type, (Int32TensorType, Int64TensorType)):
             cast_feature = scope.get_unique_variable_name("cast")
-            apply_cast(scope, name, cast_feature, container, to=onnx_proto.TensorProto.INT64)
+            apply_cast(
+                scope, name, cast_feature, container, to=onnx_proto.TensorProto.INT64
+            )
             name = cast_feature
 
         container.add_node(
