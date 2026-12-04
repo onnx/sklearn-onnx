@@ -17,6 +17,41 @@ from ..common._topology import Scope, Operator
 from ..proto import onnx_proto
 
 
+def _lookup_double_codes(scope, container, column, categories, codes, default, output):
+    # Numeric OrdinalEncoder categories are sorted; a fitted NaN is last.
+    # Find the first key >= each input, keeping one index pair per row.
+    def constant(name, proto, array):
+        result = scope.get_unique_variable_name(name)
+        container.add_initializer(result, proto, list(array.shape), array.ravel())
+        return result
+
+    def node(op, *inputs):
+        result = scope.get_unique_variable_name(op.lower())
+        container.add_node(op, list(inputs), result)
+        return result
+
+    i64 = onnx_proto.TensorProto.INT64
+    code_type = onnx_proto.TensorProto.FLOAT if codes.dtype == np.float32 else i64
+    keys = constant(
+        "keys", onnx_proto.TensorProto.DOUBLE, np.append(categories, np.nan)
+    )
+    values = constant("codes", code_type, np.append(codes, default).astype(codes.dtype))
+    lo = constant("first", i64, np.array(0))
+    end = constant("end", i64, np.array(len(categories)))
+    hi = end
+    one = constant("one", i64, np.array(1))
+    two = constant("two", i64, np.array(2))
+    for _ in range(len(categories).bit_length()):
+        mid = node("Div", node("Add", lo, hi), two)
+        below = node("Less", node("Gather", keys, mid), column)
+        lo = node("Where", below, node("Add", mid, one), lo)
+        hi = node("Where", below, hi, mid)
+    match = node("Equal", column, node("Gather", keys, lo))
+    # The trailing NaN also provides a valid index for inputs above all keys.
+    index = node("Where", match, lo, end)
+    container.add_node("Gather", [values, index], output)
+
+
 def convert_sklearn_ordinal_encoder(
     scope: Scope, operator: Operator, container: ModelComponentContainer
 ):
@@ -176,40 +211,19 @@ def convert_sklearn_ordinal_encoder(
         label_encoder_output = scope.get_unique_variable_name("label_encoder")
 
         if double_keys:
-            # LabelEncoder v2 only stores float32 keys. Compare the original
-            # values and reserve index zero for rows with no matching key.
-            keys = scope.get_unique_variable_name("double_keys")
-            values = scope.get_unique_variable_name("codes")
-            matches = scope.get_unique_variable_name("matches")
-            indicators = scope.get_unique_variable_name("indicators")
-            index = scope.get_unique_variable_name("category_index")
-            default = (
-                default_value
-                if default_value is not None
-                else (-0.0 if use_float else -1)
-            )
-            container.add_initializer(
-                keys,
-                onnx_proto.TensorProto.DOUBLE,
-                [len(categories) + 1],
-                np.r_[np.nan, categories],
-            )
-            container.add_initializer(
-                values,
+            _lookup_double_codes(
+                scope,
+                container,
+                feature_column.onnx_name,
+                categories,
+                attrs[key],
                 (
-                    onnx_proto.TensorProto.FLOAT
-                    if use_float
-                    else onnx_proto.TensorProto.INT64
+                    default_value
+                    if default_value is not None
+                    else (-0.0 if use_float else -1)
                 ),
-                [len(categories) + 1],
-                np.r_[default, attrs[key]].astype(dtype),
+                label_encoder_output,
             )
-            container.add_node("Equal", [feature_column.onnx_name, keys], matches)
-            apply_cast(
-                scope, matches, indicators, container, to=onnx_proto.TensorProto.INT64
-            )
-            container.add_node("ArgMax", indicators, index, axis=1, keepdims=1)
-            container.add_node("Gather", [values, index], label_encoder_output)
         else:
             container.add_node(
                 "LabelEncoder",

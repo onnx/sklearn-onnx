@@ -59,6 +59,31 @@ class TestSklearnOrdinalEncoderConverter(unittest.TestCase):
         result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
         np.testing.assert_allclose(result, model.transform(x), equal_nan=True)
 
+    def test_double_lookup_uses_per_row_intermediates(self):
+        from onnx import shape_inference
+        from skl2onnx.common.data_types import DoubleTensorType
+        from test_utils import InferenceSessionEx
+
+        keys = 1 + np.arange(257, dtype=np.float64) * 2**-40
+        x = np.array([keys[-1], keys[0], keys[17], 0, 2, 1 + 2**-41, np.nan]).reshape(
+            -1, 1
+        )
+        model = OrdinalEncoder(
+            handle_unknown="use_encoded_value", unknown_value=-1
+        ).fit(keys.reshape(-1, 1))
+        graph = to_onnx(
+            model,
+            initial_types=[("X", DoubleTensorType(list(x.shape)))],
+            target_opset=11,
+        )
+        inferred = shape_inference.infer_shapes(graph)
+        for value in inferred.graph.value_info:
+            dims = [d.dim_value for d in value.type.tensor_type.shape.dim]
+            if dims and dims[0] == len(x):
+                self.assertLessEqual(np.prod(dims[1:]), 1, value.name)
+        result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
+        np.testing.assert_array_equal(result, model.transform(x))
+
     @unittest.skipIf(
         not ordinal_encoder_support(),
         reason="OrdinalEncoder was not available before 0.20",
