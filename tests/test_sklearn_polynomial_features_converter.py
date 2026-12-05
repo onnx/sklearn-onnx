@@ -7,7 +7,6 @@ Tests scikit-learn's polynomial features converter.
 import unittest
 import numpy as np
 from onnx import checker
-from onnxruntime import InferenceSession, SessionOptions
 
 try:
     # scikit-learn >= 0.22
@@ -28,6 +27,8 @@ from test_utils import dump_data_and_model, TARGET_OPSET
 class TestSklearnPolynomialFeatures(unittest.TestCase):
     @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
     def test_model_polynomial_features_bias_only(self):
+        from onnxruntime import InferenceSession, SessionOptions
+
         options = SessionOptions()
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1
@@ -66,6 +67,22 @@ class TestSklearnPolynomialFeatures(unittest.TestCase):
                             np.testing.assert_array_equal(
                                 actual, model.transform(batch)
                             )
+
+    @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
+    def test_wide_input_with_bias(self):
+        from onnxruntime import InferenceSession
+        from skl2onnx import to_onnx
+
+        for dtype in (np.float64, np.int64):
+            with self.subTest(dtype=dtype):
+                x = np.array([[16777217, 1], [2, 3]], dtype=dtype)
+                model = PolynomialFeatures().fit(x)
+                graph = to_onnx(model, x[:1], target_opset=TARGET_OPSET)
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                (got,) = session.run(None, {session.get_inputs()[0].name: x})
+                np.testing.assert_array_equal(got, model.transform(x))
 
     @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
     @ignore_warnings(category=FutureWarning)

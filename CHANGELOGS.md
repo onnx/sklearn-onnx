@@ -2,9 +2,17 @@
 
 ## 1.21.0
 
+* Fix ColumnTransformer boolean column masks, including remainder columns
+* Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
+  skl2onnx still imports with scikit-learn 1.10, which removes them
+  [#1286](https://github.com/onnx/sklearn-onnx/issues/1286)
 * Fix KNNImputer conversion failing at inference when a row has only missing values
+* Fix OrdinalEncoder infrequent category mappings for multiple features in one
+  input tensor
 * Preserve reordered and repeated columns when a ColumnTransformer selects as many
   columns as its input width [#1281](https://github.com/onnx/sklearn-onnx/issues/1281)
+* Preserve signed int64 class labels when converting classifiers with an explicit
+  class lookup, including LogisticRegression with double inputs
 * Fix HistGradientBoostingRegressor conversion with `loss='poisson'` or `loss='gamma'`:
   the converted model returned the raw prediction instead of applying the exponential link
 * Fix Normalizer conversion for `norm='max'` (scikit-learn divides by the maximum
@@ -14,6 +22,8 @@
   [#1267](https://github.com/onnx/sklearn-onnx/issues/1267)
 * Fix VotingClassifier and VotingRegressor conversion when `weights` is a list
   or an estimator is set to `'drop'`
+* Convert VotingClassifier with `flatten_transform=True`, the scikit-learn default
+  [#867](https://github.com/onnx/sklearn-onnx/issues/867)
 * QuadraticDiscriminantAnalysis: the label output is 1D (shape `(N,)`) like `predict`,
   it was `(1, N)`
 * SGDClassifier with `loss='modified_huber'`: the multiclass label follows the

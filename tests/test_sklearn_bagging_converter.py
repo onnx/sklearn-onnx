@@ -2,6 +2,7 @@
 
 
 import unittest
+import numpy as np
 import packaging.version as pv
 import onnx
 import onnxruntime
@@ -34,6 +35,32 @@ from test_utils import (
 
 
 class TestSklearnBaggingConverter(unittest.TestCase):
+    def test_hard_votes_count_estimators(self):
+        from sklearn.svm import LinearSVC
+
+        X = np.arange(-8, 8, dtype=np.float32).reshape(-1, 1)
+        model = BaggingClassifier(
+            LinearSVC(random_state=2), n_estimators=3, random_state=7
+        ).fit(X, X[:, 0] > 0)
+        for opset in (12, 13):
+            graph = convert_sklearn(
+                model,
+                initial_types=[("X", FloatTensorType([None, 1]))],
+                options={id(model): {"zipmap": False}},
+                target_opset=opset,
+            )
+            session = onnxruntime.InferenceSession(
+                graph.SerializeToString(), providers=["CPUExecutionProvider"]
+            )
+            for indices in ([1], [1, 14, 3], [1, 14, 3, 12, 2]):
+                with self.subTest(opset=opset, indices=indices):
+                    query = X[indices]
+                    labels, votes = session.run(None, {"X": query})
+                    np.testing.assert_array_equal(labels, model.predict(query))
+                    np.testing.assert_allclose(
+                        votes, model.predict_proba(query), atol=1e-6
+                    )
+
     @ignore_warnings(category=(FutureWarning, DeprecationWarning))
     def test_bagging_classifier_default_binary_int(self):
         model, X = fit_classification_model(BaggingClassifier(), 2, is_int=True)
