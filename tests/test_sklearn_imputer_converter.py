@@ -297,6 +297,48 @@ class TestSklearnImputerConverter(unittest.TestCase):
         self._check_outputs_strings(model, model_onnx, data)
 
     @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
+    def test_simple_imputer_numeric_missing_values(self):
+        X = np.array(
+            [[0, 1, 5], [2, 0, 5], [3, 4, 0], [0, 4, 7], [-1, 6, 8]], dtype=np.float32
+        )
+        query = np.array([[0, 2, 5], [1, 0, 0], [-1, 3, 4]], dtype=np.float32)
+        for missing_values in [0, -1, np.float32(0), np.int64(-1)]:
+            for strategy in ["mean", "most_frequent", "constant"]:
+                with self.subTest(missing_values=missing_values, strategy=strategy):
+                    model = SimpleImputer(
+                        missing_values=missing_values, strategy=strategy
+                    ).fit(X)
+                    model_onnx = convert_sklearn(
+                        model,
+                        "simple imputer",
+                        [("input", FloatTensorType([None, 3]))],
+                        target_opset=TARGET_OPSET,
+                    )
+                    sess = InferenceSession(
+                        model_onnx.SerializeToString(),
+                        providers=["CPUExecutionProvider"],
+                    )
+                    got = sess.run(None, {"input": query})[0]
+                    assert_almost_equal(model.transform(query), got, decimal=5)
+
+    @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
+    def test_simple_imputer_int64_input_numeric_missing_values(self):
+        X = np.array([[0, 1], [2, 0], [3, 4], [0, 4]], dtype=np.int64)
+        query = np.array([[0, 2], [1, 0]], dtype=np.int64)
+        model = SimpleImputer(missing_values=0, strategy="most_frequent").fit(X)
+        model_onnx = convert_sklearn(
+            model,
+            "simple imputer",
+            [("input", Int64TensorType([None, 2]))],
+            target_opset=TARGET_OPSET,
+        )
+        sess = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        got = sess.run(None, {"input": query})[0]
+        assert_almost_equal(model.transform(query), got)
+
+    @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
     def test_simple_imputer_float_constant_default_fill_value(self):
         model = SimpleImputer(strategy="constant")
         data = [[1, 2], [np.nan, 3], [7, 6]]

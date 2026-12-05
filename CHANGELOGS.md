@@ -2,6 +2,8 @@
 
 ## 1.21.0
 
+* Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
+  (or a numpy scalar) instead of raising "Unsupported proposed value"
 * Fix ColumnTransformer boolean column masks, including remainder columns
 * Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
   skl2onnx still imports with scikit-learn 1.10, which removes them
