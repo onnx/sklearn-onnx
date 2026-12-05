@@ -3,6 +3,8 @@
 ## 1.21.0
 
 * Fix ColumnTransformer boolean column masks, including remainder columns
+* Fix binary StackingClassifier conversion when an estimator is stacked with
+  `decision_function` (SVC, RidgeClassifier, ...): every estimator now contributes one column
 * Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
   skl2onnx still imports with scikit-learn 1.10, which removes them
   [#1286](https://github.com/onnx/sklearn-onnx/issues/1286)
