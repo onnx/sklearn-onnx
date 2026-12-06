@@ -35,7 +35,7 @@ class TestSklearnKBinsDiscretiser(unittest.TestCase):
                     model = KBinsDiscretizer(
                         n_bins=2, strategy="uniform", encode=encode, dtype=dtype
                     ).fit(train)
-                    graph = to_onnx(model, x[:1], target_opset=18)
+                    graph = to_onnx(model, x[:1], target_opset=TARGET_OPSET)
                     result = InferenceSessionEx(graph.SerializeToString()).run(
                         None, {"X": x}
                     )[0]
@@ -58,7 +58,7 @@ class TestSklearnKBinsDiscretiser(unittest.TestCase):
                     ),
                     StandardScaler(with_mean=False, with_std=False),
                 ).fit(x)
-                graph = to_onnx(model, x[:1], target_opset=18)
+                graph = to_onnx(model, x[:1], target_opset=TARGET_OPSET)
                 result = InferenceSessionEx(graph.SerializeToString()).run(
                     None, {"X": x}
                 )[0]

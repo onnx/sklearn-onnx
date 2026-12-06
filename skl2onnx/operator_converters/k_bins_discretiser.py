@@ -133,6 +133,18 @@ def convert_sklearn_k_bins_discretiser(
             container,
             axis=1,
         )
+        if container.target_opset < 11:
+            # Older ORT ArgMax kernels accept float masks. Bin-edge comparisons
+            # have already taken place in double precision.
+            float_mask = scope.get_unique_variable_name("float_mask")
+            apply_cast(
+                scope,
+                concatenated_array_name,
+                float_mask,
+                container,
+                to=onnx_proto.TensorProto.FLOAT,
+            )
+            concatenated_array_name = float_mask
         container.add_node(
             "ArgMax",
             concatenated_array_name,
