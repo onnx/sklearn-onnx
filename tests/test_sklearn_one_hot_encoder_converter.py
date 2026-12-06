@@ -84,6 +84,9 @@ class TestSklearnOneHotEncoderConverter(unittest.TestCase):
             for opset in (7, 8, 18):
                 with self.subTest(dtype=dtype, opset=opset):
                     graph = to_onnx(model, train[:1], target_opset=opset)
+                    operators = {node.op_type for node in graph.graph.node}
+                    self.assertNotIn("ArgMax", operators)
+                    self.assertNotIn("OneHotEncoder", operators)
                     sess = InferenceSession(
                         graph.SerializeToString(), providers=["CPUExecutionProvider"]
                     )
@@ -92,10 +95,29 @@ class TestSklearnOneHotEncoderConverter(unittest.TestCase):
                         result, model.transform(x).toarray()
                     )
 
+    @unittest.skipIf(ReferenceEvaluator is None, "requires ONNX reference evaluator")
+    def test_opset6_float_category_broadcast(self):
+        import onnx
+
+        for dtype in (numpy.float32, numpy.float64):
+            train = numpy.array([[1], [2], [3]], dtype=dtype)
+            x = numpy.array([[2], [0.5], [1], [3]], dtype=dtype)
+            model = OneHotEncoder(handle_unknown="ignore").fit(train)
+            graph = to_onnx(model, train[:1], target_opset=6)
+            onnx.checker.check_model(graph, full_check=True)
+            sub = next(node for node in graph.graph.node if node.op_type == "Sub")
+            attrs = {attr.name: attr.i for attr in sub.attribute}
+            self.assertEqual((attrs.get("broadcast"), attrs.get("axis")), (1, 1))
+            result = ReferenceEvaluator(graph).run(None, {"X": x})[0]
+            numpy.testing.assert_array_equal(result, model.transform(x).toarray())
+
     def test_numeric_unknown_with_infrequent_bucket(self):
         train = numpy.array([[0, 2], [1, 2], [1, 2]], numpy.float32)
         x = numpy.array([[0.5, 2.5], [4, 2], [0, 2], [1, 2], [1e20, 2]], numpy.float32)
-        for policy in ("ignore", "infrequent_if_exist"):
+        policies = ["ignore", "infrequent_if_exist"]
+        if pv.Version(sklearn_version).release[:2] >= (1, 6):
+            policies.append("warn")
+        for policy in policies:
             with self.subTest(policy=policy):
                 model = OneHotEncoder(min_frequency=2, handle_unknown=policy).fit(train)
                 graph = convert_sklearn(

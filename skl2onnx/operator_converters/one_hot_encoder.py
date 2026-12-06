@@ -2,7 +2,9 @@
 
 
 import numpy as np
-from ..common._apply_operation import apply_cast, apply_concat, apply_reshape
+from packaging.version import Version
+from sklearn import __version__ as sklearn_version
+from ..common._apply_operation import apply_cast, apply_concat, apply_reshape, apply_sub
 from ..common.data_types import (
     Int64TensorType,
     StringTensorType,
@@ -110,6 +112,14 @@ def convert_sklearn_one_hot_encoder(
                 )
             enum_cats.append((True, index, inp.full_name, cats, inp.type, None))
 
+    unknown_mode = ohe_op.handle_unknown
+    if unknown_mode == "warn":
+        unknown_mode = (
+            "infrequent_if_exist"
+            if Version(sklearn_version).release[:2] >= (1, 8)
+            else "ignore"
+        )
+
     result, categories_len = [], 0
     for index, enum_c in enumerate(enum_cats):
         afeat, index_in, name, categories, inp_type, n_cats = enum_c
@@ -138,11 +148,12 @@ def convert_sklearn_one_hot_encoder(
             name = out_name
 
         attrs = {"name": scope.get_unique_operator_name("OneHotEncoder")}
-        group_unknown = ohe_op.handle_unknown in ("infrequent_if_exist", "warn")
+        group_unknown = unknown_mode == "infrequent_if_exist"
         attrs["zeros"] = int(
-            ohe_op.handle_unknown == "ignore" or (group_unknown and n_cats is None)
+            unknown_mode == "ignore" or (group_unknown and n_cats is None)
         )
 
+        ohe_output = None
         if isinstance(inp_type, (Int64TensorType, Int32TensorType)):
             attrs["cats_int64s"] = categories.astype(np.int64)
         elif isinstance(inp_type, StringTensorType):
@@ -160,7 +171,8 @@ def convert_sklearn_one_hot_encoder(
                 if double
                 else onnx_proto.TensorProto.FLOAT
             )
-            lookup_keys = [np.nan]
+            direct_output = n_cats is None and attrs["zeros"]
+            lookup_keys = [] if direct_output else [np.nan]
             for c in categories:
                 if not (-(2**63) <= int(c) < 2**63 and int(c) == c):
                     raise RuntimeError(f"Category {c!r} is not an int64.")
@@ -176,7 +188,17 @@ def convert_sklearn_one_hot_encoder(
                 # Floating-point Equal is unavailable before opset 11.
                 diff = scope.get_unique_variable_name("difference")
                 different = scope.get_unique_variable_name("different")
-                container.add_node("Sub", [name, keys], diff)
+                if container.target_opset < 7:
+                    # Sub-6 broadcasts only its right input.
+                    column = scope.get_unique_variable_name("repeated_column")
+                    apply_concat(
+                        scope, [name] * len(lookup_keys), column, container, axis=1
+                    )
+                    apply_sub(
+                        scope, [column, keys], diff, container, axis=1, broadcast=1
+                    )
+                else:
+                    apply_sub(scope, [name, keys], diff, container)
                 apply_cast(
                     scope, diff, different, container, to=onnx_proto.TensorProto.BOOL
                 )
@@ -185,27 +207,35 @@ def convert_sklearn_one_hot_encoder(
             apply_cast(
                 scope, matches, flags, container, to=onnx_proto.TensorProto.FLOAT
             )
-            codes = scope.get_unique_variable_name("category_index")
-            container.add_node("ArgMax", flags, codes, axis=1, keepdims=1)
-            name = codes
-            attrs["cats_int64s"] = np.arange(1, len(categories) + 1, dtype=np.int64)
-            if n_cats is not None and group_unknown:
-                lookup = scope.get_unique_variable_name("category_codes")
-                name = scope.get_unique_variable_name("grouped_category")
-                container.add_initializer(
-                    lookup,
-                    onnx_proto.TensorProto.INT64,
-                    [len(categories) + 1],
-                    [n_cats + 1, *attrs["cats_int64s"]],
+            if direct_output:
+                ohe_output = scope.get_unique_variable_name("one_hot")
+                apply_reshape(
+                    scope,
+                    flags,
+                    ohe_output,
+                    container,
+                    desired_shape=[-1, 1, len(categories)],
                 )
-                container.add_node("Gather", [lookup, codes], name)
+            else:
+                codes = scope.get_unique_variable_name("category_index")
+                container.add_node("ArgMax", flags, codes, axis=1, keepdims=1)
+                name = codes
+                attrs["cats_int64s"] = np.arange(1, len(categories) + 1, dtype=np.int64)
+                if n_cats is not None and group_unknown:
+                    lookup = scope.get_unique_variable_name("category_codes")
+                    name = scope.get_unique_variable_name("grouped_category")
+                    container.add_initializer(
+                        lookup,
+                        onnx_proto.TensorProto.INT64,
+                        [len(categories) + 1],
+                        [n_cats + 1, *attrs["cats_int64s"]],
+                    )
+                    container.add_node("Gather", [lookup, codes], name)
         else:
             raise RuntimeError(
                 f"Input type {inp_type} is not supported for OneHotEncoder. "
                 f"Ideally, it should either be integer or strings."
             )
-
-        ohe_output = scope.get_unique_variable_name(name + "out")
 
         if isinstance(inp_type, (Int32TensorType, Int64TensorType)):
             cast_feature = scope.get_unique_variable_name("cast")
@@ -214,9 +244,11 @@ def convert_sklearn_one_hot_encoder(
             )
             name = cast_feature
 
-        container.add_node(
-            "OneHotEncoder", name, ohe_output, op_domain="ai.onnx.ml", **attrs
-        )
+        if ohe_output is None:
+            ohe_output = scope.get_unique_variable_name(name + "out")
+            container.add_node(
+                "OneHotEncoder", name, ohe_output, op_domain="ai.onnx.ml", **attrs
+            )
 
         if (
             hasattr(ohe_op, "drop_idx_")
