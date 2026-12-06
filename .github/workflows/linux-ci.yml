@@ -159,7 +159,7 @@ jobs:
           pytest tests --maxfail=10 --durations=10
 
       - name: Upload coverage report
-        if: matrix.documentation == 1
+        if: matrix.documentation == 1 && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -195,13 +195,13 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            pyproject.toml
 
       - name: Install dependencies
         run: |
           python -m pip install -r requirements.txt
           python -m pip install -r requirements-dev.txt
-          python -m pip install onnxmltools onnxruntime
-          python -m pip install -e .
+          python -m pip install -e ".[external]"
 
       - name: Run external converter tests
         run: pytest tests_onnxmltools --maxfail=5 --durations=10
