@@ -50,6 +50,48 @@ ort_version = ort_version.split("+")[0]
 
 
 class TestSklearnImputerConverter(unittest.TestCase):
+    def test_empty_training_columns(self):
+        X = np.array([[0, np.nan, 1], [2, np.nan, 3]], dtype=np.float32)
+        query = np.array([[np.nan, 7, np.nan], [4, np.nan, 8]], dtype=np.float32)
+        for train, keep, strategy in [
+            (X, False, "mean"),
+            (X, True, "mean"),
+            (np.full_like(X, np.nan), False, "mean"),
+            (X, False, "constant"),
+        ]:
+            if keep and pv.Version(skl_ver) < pv.Version("1.2"):
+                continue
+            with self.subTest(keep=keep, strategy=strategy, train=train.tolist()):
+                model = SimpleImputer(strategy=strategy)
+                if keep:
+                    model.set_params(keep_empty_features=True)
+                model.fit(train)
+                graph = convert_sklearn(
+                    model,
+                    initial_types=[("X", FloatTensorType([None, 3]))],
+                    target_opset=TARGET_OPSET,
+                )
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                actual = session.run(None, {"X": query})[0]
+                expected = model.transform(query)
+                width = graph.graph.output[0].type.tensor_type.shape.dim[1]
+                self.assertTrue(width.HasField("dim_value"))
+                self.assertEqual(width.dim_value, expected.shape[1])
+                np.testing.assert_array_equal(actual, expected)
+
+    def test_empty_string_training_column(self):
+        train = [["a", "?", "b"], ["c", "?", "b"]]
+        query = [["?", "present", "?"], ["c", "?", "a"]]
+        model = SimpleImputer(strategy="most_frequent", missing_values="?").fit(train)
+        graph = convert_sklearn(
+            model,
+            initial_types=[("input", StringTensorType([None, 3]))],
+            target_opset=TARGET_OPSET,
+        )
+        self._check_outputs_strings(model, graph, query)
+
     def _check_outputs_ints(self, model, model_onnx, data):
         sess = InferenceSession(
             model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]

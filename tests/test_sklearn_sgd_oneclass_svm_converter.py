@@ -23,6 +23,21 @@ ort_version = ".".join(ort_version.split(".")[:2])
 
 class TestSGDOneClassSVMConverter(unittest.TestCase):
     @unittest.skipIf(SGDOneClassSVM is None, reason="scikit-learn<1.0")
+    def test_zero_score_is_an_inlier(self):
+        train = np.array([[0.25], [0.5], [1.0], [2.0], [4.0]], dtype=np.float32)
+        model = SGDOneClassSVM(fit_intercept=False, random_state=19).fit(train)
+        data = np.array([[-1.0], [0.0], [1.0]], dtype=np.float32)
+        self.assertEqual(model.decision_function(data)[1], 0)
+        model_onnx = convert_sklearn(
+            model,
+            initial_types=[("input", FloatTensorType([None, 1]))],
+            target_opset=TARGET_OPSET,
+        )
+        dump_data_and_model(
+            data, model, model_onnx, basename="SklearnSGDOneClassSVMZeroScore"
+        )
+
+    @unittest.skipIf(SGDOneClassSVM is None, reason="scikit-learn<1.0")
     def test_model_sgd_oneclass_svm(self):
         X = np.array([[-1, -1], [-2, -1], [1, 1], [2, 1]])
         model = SGDOneClassSVM(random_state=42)

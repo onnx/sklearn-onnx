@@ -88,15 +88,14 @@ def convert_sklearn_dummy_classifier(
         )
 
     classes = op.classes_
-    class_prior = op.class_prior_.astype(dtype)
     n_classes = len(classes)
 
     # Compute the fixed probability row and predicted class index
     if strategy == "prior":
-        proba_row = class_prior
-        predicted_idx = int(np.argmax(class_prior))
+        proba_row = op.class_prior_.astype(dtype)
+        predicted_idx = int(np.argmax(op.class_prior_))
     elif strategy == "most_frequent":
-        predicted_idx = int(np.argmax(class_prior))
+        predicted_idx = int(np.argmax(op.class_prior_))
         proba_row = np.zeros(n_classes, dtype=dtype)
         proba_row[predicted_idx] = dtype(1.0)
     elif strategy == "constant":

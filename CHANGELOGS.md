@@ -4,6 +4,7 @@
 
 * Remove cyclic dependencies between converter and parser registration and between
   algebra operators and their generated subclasses, preserving existing APIs.
+* Fix ColumnTransformer boolean column masks, including remainder columns
 * Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
   skl2onnx still imports with scikit-learn 1.10, which removes them
   [#1286](https://github.com/onnx/sklearn-onnx/issues/1286)
@@ -23,6 +24,8 @@
   [#1267](https://github.com/onnx/sklearn-onnx/issues/1267)
 * Fix VotingClassifier and VotingRegressor conversion when `weights` is a list
   or an estimator is set to `'drop'`
+* Convert VotingClassifier with `flatten_transform=True`, the scikit-learn default
+  [#867](https://github.com/onnx/sklearn-onnx/issues/867)
 * QuadraticDiscriminantAnalysis: the label output is 1D (shape `(N,)`) like `predict`,
   it was `(1, N)`
 * SGDClassifier with `loss='modified_huber'`: the multiclass label follows the

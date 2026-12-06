@@ -27,7 +27,7 @@ from sklearn.mixture import GaussianMixture, BayesianGaussianMixture
 from sklearn.multioutput import MultiOutputClassifier
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
 from sklearn.pipeline import Pipeline
-from sklearn.svm import LinearSVC, NuSVC, SVC
+from sklearn.svm import LinearSVC, NuSVC, OneClassSVM, SVC
 
 try:
     from sklearn.compose import ColumnTransformer
@@ -198,7 +198,7 @@ def _parse_sklearn_simple_model(scope, model, inputs, custom_parsers=None, alias
         this_operator.outputs.append(label_variable)
         this_operator.outputs.append(score_tensor_variable)
 
-    elif type(model) in {IsolationForest, LocalOutlierFactor}:
+    elif type(model) in {IsolationForest, LocalOutlierFactor, OneClassSVM}:
         label_variable = scope.declare_local_variable("label", Int64TensorType())
         score_tensor_variable = scope.declare_local_variable(
             "scores", guess_tensor_type(inputs[0].type)
@@ -375,6 +375,10 @@ def _parse_sklearn_column_transformer(scope, model, inputs, custom_parsers=None)
             )
         elif isinstance(column_indices, (int, str)):
             column_indices = [column_indices]
+        elif all(isinstance(i, (bool, np.bool_)) for i in column_indices):
+            column_indices = [
+                i for i, selected in enumerate(column_indices) if selected
+            ]
         names = get_column_indices(column_indices, inputs, multiple=True)
 
         # Skip transforms which apply to no columns at all

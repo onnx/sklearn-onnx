@@ -15,6 +15,24 @@ from test_utils import dump_data_and_model, TARGET_OPSET
 
 
 class TestSklearnLabelBinariser(unittest.TestCase):
+    def test_exported_indicator_values(self):
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        cases = [
+            (np.array([1, 2, 3]), 16777217, -16777217),
+            (np.array([[0, 1], [1, 0], [1, 1]]), 1, -2),
+            (np.array([[0, 2], [2, 0]]), 1, -2),
+        ]
+        for values, positive, negative in cases:
+            x = values.astype(np.int64)
+            model = LabelBinarizer(pos_label=positive, neg_label=negative).fit(x)
+            graph = to_onnx(model, x[:1], target_opset=18)
+            result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[
+                0
+            ]
+            np.testing.assert_array_equal(result, model.transform(x))
+
     def test_model_label_binariser_default(self):
         X = np.array([1, 2, 6, 4, 2])
         model = LabelBinarizer().fit(X)

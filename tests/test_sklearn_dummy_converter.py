@@ -67,6 +67,17 @@ class TestDummyRegressorConverter(unittest.TestCase):
 
 
 class TestDummyClassifierConverter(unittest.TestCase):
+    def test_weighted_majority_with_close_priors(self):
+        data = np.array([[0.0], [1.0]], dtype=np.float32)
+        for strategy in ("prior", "most_frequent"):
+            with self.subTest(strategy=strategy):
+                model = DummyClassifier(strategy=strategy).fit(
+                    data, [0, 1], sample_weight=[1.0, 1.0 + 1e-8]
+                )
+                self._run_classifier_test(
+                    model, data, np.float32, f"SklearnDummyClosePriors{strategy}"
+                )
+
     def _run_classifier_test(self, model, X, dtype, basename):
         X = X.astype(dtype)
         input_type = (
