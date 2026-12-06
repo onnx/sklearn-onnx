@@ -376,6 +376,28 @@ class TestSklearnDecisionTreeModels(unittest.TestCase):
             X, model, model_onnx, basename="SklearnExtraTreeRegressionBool-Dec4"
         )
 
+    def test_decision_tree_multioutput_probabilities(self):
+        X = np.arange(6, dtype=np.float32).reshape(-1, 1)
+        y = np.array([[0, 0], [0, 1], [1, 1], [1, 1], [1, 1], [1, 0]])
+        weights = np.array([1, 2, 1, 3, 1, 2])
+        model = DecisionTreeClassifier(max_depth=1, random_state=0).fit(
+            X, y, sample_weight=weights
+        )
+        model_onnx = convert_sklearn(
+            model,
+            initial_types=[("X", FloatTensorType([None, 1]))],
+            target_opset=TARGET_OPSET,
+            options={"zipmap": False},
+        )
+        session = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, probabilities = session.run(None, {"X": X})
+        np.testing.assert_array_equal(labels, model.predict(X))
+        expected = model.predict_proba(X)
+        self.assertTrue(np.any((expected[1] > 0) & (expected[1] < 1)))
+        np.testing.assert_allclose(probabilities, np.stack(expected))
+
     @unittest.skipIf(
         not _NAN_BEST_SPLITTER,
         reason="scikit-learn < 1.3 does not accept NaN in DecisionTree",
