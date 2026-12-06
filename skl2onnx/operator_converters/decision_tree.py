@@ -24,6 +24,7 @@ from ..common.tree_ensemble import (
     add_tree_to_attribute_pairs,
     get_default_tree_classifier_attribute_pairs,
     get_default_tree_regressor_attribute_pairs,
+    sklearn_threshold,
 )
 from ..common.utils_classifier import get_label_classes
 from ..proto import onnx_proto
@@ -59,6 +60,8 @@ def populate_tree_attributes(model, name, dtype):
             left = model.tree_.children_left[i]
             right = model.tree_.children_right[i]
             mode = "BRANCH_LEQ"
+            if dtype == np.float32:
+                thresh = sklearn_threshold(thresh, dtype, mode)
         else:
             feat, thresh, left, right = 0, 0.0, 0, 0
             mode = "LEAF"
