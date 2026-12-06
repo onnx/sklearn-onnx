@@ -51,6 +51,7 @@ def populate_tree_attributes(model, name, dtype):
     attrs["class_weights"] = []
     attrs["classlabels_int64s"] = list(range(model.tree_.node_count))
 
+    missing_go_to_left = getattr(model.tree_, "missing_go_to_left", None)
     for i in range(model.tree_.node_count):
         node_id = i
         if model.tree_.children_left[i] > i and model.tree_.children_right[i] > i:
@@ -59,16 +60,20 @@ def populate_tree_attributes(model, name, dtype):
             left = model.tree_.children_left[i]
             right = model.tree_.children_right[i]
             mode = "BRANCH_LEQ"
+            missing = (
+                int(missing_go_to_left[i]) if missing_go_to_left is not None else 0
+            )
         else:
             feat, thresh, left, right = 0, 0.0, 0, 0
             mode = "LEAF"
+            missing = 0
         attrs["nodes_nodeids"].append(node_id)
         attrs["nodes_treeids"].append(0)
         attrs["nodes_featureids"].append(feat)
         attrs["nodes_modes"].append(mode)
         attrs["nodes_truenodeids"].append(left)
         attrs["nodes_falsenodeids"].append(right)
-        attrs["nodes_missing_value_tracks_true"].append(0)  # cannot use boolean in onnx
+        attrs["nodes_missing_value_tracks_true"].append(missing)
         attrs["nodes_hitrates"].append(1.0)
         attrs["nodes_values"].append(thresh)
         if mode == "LEAF":
