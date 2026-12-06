@@ -55,7 +55,7 @@ class TestSklearnOrdinalEncoderConverter(unittest.TestCase):
         model = OrdinalEncoder(
             handle_unknown="use_encoded_value", unknown_value=-1
         ).fit(train)
-        graph = to_onnx(model, train[:1], target_opset=18)
+        graph = to_onnx(model, train[:1], target_opset=11)
         result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
         np.testing.assert_allclose(result, model.transform(x), equal_nan=True)
 
