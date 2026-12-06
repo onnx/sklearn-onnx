@@ -1021,8 +1021,14 @@ class OnnxOperator:
                 # cannot generate the same name for another variable.
                 output = out.get_output(0)
                 output_type = output.type if isinstance(output, Variable) else output[1]
-                output_type = copy_type(output_type)
-                alias_variable = scope.declare_local_variable(alias, type=output_type)
+                missing_type = output_type is None or isinstance(output_type, str)
+                output_type = None if missing_type else copy_type(output_type)
+                alias_variable = scope.declare_local_variable(
+                    alias,
+                    type=output_type,
+                    missing_type=missing_type,
+                    rename=False,
+                )
                 alias_variable.init_status(is_fed=True)
                 container.add_node(
                     "Identity",

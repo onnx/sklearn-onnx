@@ -24,6 +24,7 @@ from skl2onnx.algebra.onnx_ops import (
     OnnxAdd,
     OnnxSub,
     OnnxIf,
+    OnnxCast,
     OnnxGreater,
     OnnxReduceSum,
     OnnxMul,
@@ -502,6 +503,66 @@ class TestOnnxOperatorsIf(unittest.TestCase):
         )
         res = sess.run(None, {"x1": x1, "x2": x2})
         assert_almost_equal(x1 + scaler.transform(product), res[0])
+
+    def _convert_with_unnamed_context(self, alias, context_node, x1, x2):
+        opv = TARGET_OPSET
+        node_then = OnnxAdd("x1", alias, output_names=["absxythen"], op_version=opv)
+        then_body = node_then.to_onnx(
+            {"x1": x1, alias: x2},
+            target_opset=opv,
+            outputs=[("absxythen", FloatTensorType())],
+        )
+        node_else = OnnxSub("x1", "x2", output_names=["absxyelse"], op_version=opv)
+        else_body = node_else.to_onnx(
+            {"x1": x1, "x2": x2},
+            target_opset=opv,
+            outputs=[("absxyelse", FloatTensorType())],
+        )
+        del else_body.graph.input[:]
+        del then_body.graph.input[:]
+
+        cond = OnnxGreater(
+            OnnxReduceSum("x1", op_version=opv),
+            OnnxReduceSum("x2", op_version=opv),
+            op_version=opv,
+        )
+        ifnode = OnnxIf(
+            cond,
+            then_branch=then_body.graph,
+            else_branch=else_body.graph,
+            op_version=opv,
+            output_names=["y"],
+            global_context={alias: context_node},
+        )
+        return ifnode.to_onnx(
+            {"x1": x1, "x2": x2}, target_opset=opv, outputs=[("y", FloatTensorType())]
+        )
+
+    @ignore_warnings(category=DeprecationWarning)
+    def test_onnx_if_algebra_indirect_unnamed_symbolic_type(self):
+        x1 = np.array([[0, 3], [7, 0]], dtype=np.float32)
+        x2 = np.array([[1, 0], [2, 0]], dtype=np.float32)
+        cast = OnnxCast("x2", to=TensorProto.FLOAT, op_version=TARGET_OPSET)
+        model_def = self._convert_with_unnamed_context("xy", cast, x1, x2)
+
+        sess = InferenceSession(
+            model_def.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        res = sess.run(None, {"x1": x1, "x2": x2})
+        assert_almost_equal(x1 + x2, res[0])
+
+    @ignore_warnings(category=DeprecationWarning)
+    def test_onnx_if_algebra_indirect_unnamed_exact_alias(self):
+        x1 = np.array([[0, 3], [7, 0]], dtype=np.float32)
+        x2 = np.array([[1, 0], [2, 0]], dtype=np.float32)
+        product = OnnxMul("x1", "x2", op_version=TARGET_OPSET)
+        model_def = self._convert_with_unnamed_context("xy-product", product, x1, x2)
+
+        sess = InferenceSession(
+            model_def.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        res = sess.run(None, {"x1": x1, "x2": x2})
+        assert_almost_equal(x1 + x1 * x2, res[0])
 
 
 if __name__ == "__main__":
