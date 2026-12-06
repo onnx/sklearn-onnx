@@ -13,7 +13,13 @@ from .._supported_operators import sklearn_operator_name_map
 
 
 def _fetch_scores(
-    scope, container, model, inputs, raw_scores=False, is_regressor=False
+    scope,
+    container,
+    model,
+    inputs,
+    raw_scores=False,
+    is_regressor=False,
+    use_labels=False,
 ):
     op_type = sklearn_operator_name_map[type(model)]
     this_operator = scope.declare_local_operator(op_type, model)
@@ -34,8 +40,13 @@ def _fetch_scores(
         this_operator.outputs.append(output_proba)
 
     proto_type = guess_proto_type(inputs.type)
-    new_name = scope.get_unique_variable_name(output_proba.full_name + "_castio")
-    apply_cast(scope, output_proba.full_name, new_name, container, to=proto_type)
+    output = label_name if use_labels else output_proba
+    new_name = scope.get_unique_variable_name(output.full_name + "_castio")
+    apply_cast(scope, output.full_name, new_name, container, to=proto_type)
+    if use_labels:
+        label_column = scope.get_unique_variable_name("stack_label_column")
+        apply_reshape(scope, new_name, label_column, container, desired_shape=(-1, 1))
+        return label_column
     return new_name
 
 
@@ -70,6 +81,7 @@ def _transform(scope, operator, container, model):
             est,
             operator.inputs[0],
             raw_scores=meth == "decision_function",
+            use_labels=meth == "predict",
         )
         for est, meth in zip(model.estimators_, model.stack_method_)
         if est != "drop"
