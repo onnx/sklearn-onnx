@@ -370,6 +370,7 @@ class OnnxOperator:
             )
 
         self.state = None
+        self._add_to_verified = False
         self.domain = domain
         self.kwargs = kwargs
         self.onnx_prefix_name = None
@@ -774,12 +775,15 @@ class OnnxOperator:
         self._verify_add_to_()
 
     def _verify_add_to_(self):
+        if self._add_to_verified:
+            return
         if self.state is None:
             raise RuntimeError(
                 "Graph was not produced for operator '{}': {}.".format(
                     self.__class__.__name__, self
                 )
             )
+        self._add_to_verified = True
         for i in self.inputs:
             if hasattr(i, "_verify_add_to_"):
                 i._verify_add_to_()

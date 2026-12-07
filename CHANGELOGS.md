@@ -2,6 +2,9 @@
 
 ## 1.22.0
 
+* Fix exponential-time graph verification in OnnxOperator.add_to for shared
+  (DAG-shaped) nodes, e.g. a preprocessing step feeding more than one
+  downstream consumer
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
 
