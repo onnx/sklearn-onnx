@@ -2,6 +2,12 @@
 
 ## 1.21.0
 
+* IsolationForest: the graph node count no longer grows with the number of trees
+  (one TreeEnsembleRegressor from `ai.onnx.ml` opset 1 for the whole forest),
+  scores are computed in float64 so labels match scikit-learn when the decision is
+  0, and `max_features < 1.0`, double and integer inputs are supported; the
+  converter now requires opset 7 or later for the main domain
+  [#1128](https://github.com/onnx/sklearn-onnx/issues/1128)
 * Fix KNNImputer conversion failing at inference when a row has only missing values
 * Preserve reordered and repeated columns when a ColumnTransformer selects as many
   columns as its input width [#1281](https://github.com/onnx/sklearn-onnx/issues/1281)

@@ -8,6 +8,7 @@ import logging
 import unittest
 import packaging.version as pv
 import numpy as np
+import onnx
 from numpy.testing import assert_almost_equal
 from onnxruntime import InferenceSession
 from sklearn import __version__ as sklv
@@ -63,6 +64,7 @@ class TestSklearnIsolationForest(unittest.TestCase):
             options={"score_samples": True},
             target_opset={"": TARGET_OPSET, "ai.onnx.ml": TARGET_OPSET_ML},
         )
+        onnx.checker.check_model(model_onnx)
         sess = InferenceSession(
             model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
         )
@@ -145,6 +147,50 @@ class TestSklearnIsolationForest(unittest.TestCase):
                     assert_almost_equal(got[2].ravel(), -0.5)
 
     @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    def test_isolation_forest_contamination_ties(self):
+        # With a numeric contamination, offset_ is a percentile of the
+        # training scores, so some training samples get a decision of
+        # exactly 0 and the label +1. Rounding a leaf value to float32 makes
+        # that decision slightly negative and flips the label. Cover both the
+        # reported one-tree reproducer and multi-tree accumulation.
+        # (dtype, n_estimators, contamination, random_state, training data)
+        cases = [
+            (np.float64, 1, 0.5, 0, np.array([[0.0], [1.0], [2.0]])),
+            (np.float32, 1, 0.5, 0, np.array([[0.0], [1.0], [2.0]])),
+        ]
+        for seed in [0, 8]:
+            train = np.random.RandomState(seed).randn(20, 2)
+            cases.append((np.float64, 1, 0.25, seed, train))
+        for seed in [4, 27, 34, 51, 54]:
+            train = np.random.RandomState(seed).randn(5 + seed % 30, 2)
+            cases.append((np.float32, 2, 0.25, seed, train))
+        # With an odd number of samples, the 50th percentile is an observed
+        # training score, so at least one decision is zero. These seeds also
+        # exercise accumulation orders that differ by one float64 ulp.
+        for dtype in (np.float32, np.float64):
+            for n_estimators, seed in ((3, 0), (10, 26), (41, 0)):
+                train = np.random.RandomState(seed).randn(21, 2)
+                cases.append((dtype, n_estimators, 0.5, seed, train))
+        for dtype, n_estimators, contamination, seed, train in cases:
+            with self.subTest(dtype=dtype, n_estimators=n_estimators, seed=seed):
+                train = train.astype(dtype)
+                model = IsolationForest(
+                    n_estimators=n_estimators,
+                    contamination=contamination,
+                    random_state=seed,
+                ).fit(train)
+                self.assertIn(0.0, model.decision_function(train))
+                model_onnx = to_onnx(
+                    model,
+                    train[:1],
+                    options={"score_samples": True},
+                    target_opset={"": TARGET_OPSET, "ai.onnx.ml": 1},
+                )
+                # _check_outputs requires the labels to be equal.
+                got = self._check_outputs(model, model_onnx, train)
+                self.assertEqual(got[1].dtype, dtype)
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
     @unittest.skipIf(
         pv.Version(sklv2) < pv.Version("0.22.0"), reason="tree structure is different."
     )
@@ -163,7 +209,7 @@ class TestSklearnIsolationForest(unittest.TestCase):
         self._check_outputs(model, model_onnx, data)
 
     @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
-    def test_isolation_forest_opset6(self):
+    def test_isolation_forest_minimum_opset(self):
         # Add and Mul need numpy-style broadcasting, available since opset 7.
         isol = IsolationForest(n_estimators=3, random_state=0)
         data = np.array(
@@ -172,6 +218,13 @@ class TestSklearnIsolationForest(unittest.TestCase):
         model = isol.fit(data)
         with self.assertRaises(RuntimeError):
             to_onnx(model, data, target_opset={"": 6, "ai.onnx.ml": 1})
+        model_onnx = to_onnx(
+            model,
+            data,
+            options={"score_samples": True},
+            target_opset={"": 7, "ai.onnx.ml": 1},
+        )
+        self._check_outputs(model, model_onnx, data)
 
     def _check_outputs(self, model, model_onnx, data, decimal=5):
         sess = InferenceSession(
