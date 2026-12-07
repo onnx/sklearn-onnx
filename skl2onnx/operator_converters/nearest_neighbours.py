@@ -1720,9 +1720,9 @@ def convert_knn_imputer(
     """
     Converts *KNNImputer* into *ONNX*.
     """
-    assert (
-        container.target_opset >= 18
-    ), f"This converter no longer works for opset {container.target_opset} < 18."
+    assert container.target_opset >= 18, (
+        f"This converter no longer works for opset {container.target_opset} < 18."
+    )
     dtype = guess_numpy_type(operator.inputs[0].type)
     if dtype != np.float64:
         dtype = np.float32

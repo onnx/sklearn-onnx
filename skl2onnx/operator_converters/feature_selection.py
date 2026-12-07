@@ -20,24 +20,19 @@ def convert_sklearn_feature_selection(
             "".format(op.__class__.__name__)
         )
     output_name = operator.outputs[0].full_name
-    if index.any():
-        column_indices_name = scope.get_unique_variable_name("column_indices")
+    column_indices_name = scope.get_unique_variable_name("column_indices")
 
-        container.add_initializer(
-            column_indices_name, onnx_proto.TensorProto.INT64, [len(index)], index
-        )
+    container.add_initializer(
+        column_indices_name, onnx_proto.TensorProto.INT64, [len(index)], index
+    )
 
-        container.add_node(
-            "ArrayFeatureExtractor",
-            [operator.inputs[0].full_name, column_indices_name],
-            output_name,
-            op_domain="ai.onnx.ml",
-            name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
-        )
-    else:
-        container.add_node(
-            "ConstantOfShape", operator.inputs[0].full_name, output_name, op_version=9
-        )
+    container.add_node(
+        "ArrayFeatureExtractor",
+        [operator.inputs[0].full_name, column_indices_name],
+        output_name,
+        op_domain="ai.onnx.ml",
+        name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
+    )
 
 
 register_converter("SklearnGenericUnivariateSelect", convert_sklearn_feature_selection)

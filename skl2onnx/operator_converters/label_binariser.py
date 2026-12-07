@@ -25,9 +25,27 @@ def convert_sklearn_label_binariser(
             raise RuntimeError("pos_label != 1 is not supported for LabelBinarizer.")
         if list(classes) != list(range(len(classes))):
             raise RuntimeError(
-                "classes != [0, 1, ..., n_classes] is not "
-                "supported for LabelBinarizer."
+                "classes != [0, 1, ..., n_classes] is not supported for LabelBinarizer."
             )
+        if binariser_op.neg_label != 0:
+            indicator = scope.get_unique_variable_name("indicator")
+            apply_cast(
+                scope,
+                operator.inputs[0].full_name,
+                indicator,
+                container,
+                to=onnx_proto.TensorProto.BOOL,
+            )
+            negative = scope.get_unique_variable_name("negative")
+            container.add_initializer(
+                negative, onnx_proto.TensorProto.INT64, [], [binariser_op.neg_label]
+            )
+            container.add_node(
+                "Where",
+                [indicator, operator.inputs[0].full_name, negative],
+                operator.output_full_names,
+            )
+            return
         container.add_node(
             "Identity",
             operator.inputs[0].full_name,
@@ -36,11 +54,9 @@ def convert_sklearn_label_binariser(
         )
     else:
         zeros_tensor = np.full(
-            (1, len(classes)), binariser_op.neg_label, dtype=np.float32
+            (1, len(classes)), binariser_op.neg_label, dtype=np.int64
         )
-        unit_tensor = np.full(
-            (1, len(classes)), binariser_op.pos_label, dtype=np.float32
-        )
+        unit_tensor = np.full((1, len(classes)), binariser_op.pos_label, dtype=np.int64)
 
         classes_tensor_name = scope.get_unique_variable_name("classes_tensor")
         equal_condition_tensor_name = scope.get_unique_variable_name(
@@ -64,13 +80,13 @@ def convert_sklearn_label_binariser(
         )
         container.add_initializer(
             zeros_tensor_name,
-            onnx_proto.TensorProto.FLOAT,
+            onnx_proto.TensorProto.INT64,
             zeros_tensor.shape,
             zeros_tensor.ravel(),
         )
         container.add_initializer(
             unit_tensor_name,
-            onnx_proto.TensorProto.FLOAT,
+            onnx_proto.TensorProto.INT64,
             unit_tensor.shape,
             unit_tensor.ravel(),
         )

@@ -5,7 +5,7 @@
 [![PyPI - Version](https://img.shields.io/pypi/v/skl2onnx.svg)](https://pypi.org/project/skl2onnx)
 [![Linux](https://github.com/onnx/sklearn-onnx/actions/workflows/linux-ci.yml/badge.svg)](https://github.com/onnx/sklearn-onnx/actions/workflows/linux-ci.yml)
 [![Windows/Macos](https://github.com/onnx/sklearn-onnx/actions/workflows/windows-macos-ci.yml/badge.svg)](https://github.com/onnx/sklearn-onnx/actions/workflows/windows-macos-ci.yml)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
 ## Introduction
 *sklearn-onnx* converts [scikit-learn](https://scikit-learn.org/stable/) models to [ONNX](https://github.com/onnx/onnx).
@@ -67,12 +67,25 @@ pred_onx = sess.run([label_name], {input_name: X_test.astype(np.float32)})[0]
 ## Contribute
 We welcome contributions in the form of feedback, ideas, or code.
 
+Install the local test, lint, and build dependencies with:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+The optional integrations with XGBoost, LightGBM, and onnxmltools can be
+installed separately:
+
+```bash
+pip install -e ".[external]"
+```
+
 ## PR
 Before you submit any PR, you should apply the following command lines
 to fix the style issues.
 
 ```bash
-black .
+ruff format .
 ruff check .
 ```
 
