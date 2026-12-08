@@ -93,6 +93,43 @@ def _node_depths(tree):
     return depths
 
 
+def _min_inlier_depth(denominator, offset):
+    """
+    Smallest float64 depth sum that scikit-learn labels as an inlier.
+
+    scikit-learn computes ``decision = -2 ** (-depths / denominator) -
+    offset`` and labels a sample an outlier when the decision is strictly
+    negative. The decision grows with the depth sum, so the label only
+    depends on whether the depth sum reaches a threshold. It is found here
+    by bisection over float64 values, evaluating the decision with the same
+    float64 operations as scikit-learn, so the label does not depend on how
+    the runtime rounds Pow or Sub.
+    """
+    denominator = np.float64(denominator)
+    offset = np.float64(offset)
+
+    def is_inlier(bits):
+        depths = np.array([bits], dtype=np.int64).view(np.float64)
+        score = -(2 ** (-np.divide(depths, denominator)))
+        return bool((score - offset)[0] >= 0)
+
+    # Non-negative float64 values are ordered as their int64 bit patterns.
+    low = int(np.array([0.0]).view(np.int64)[0])
+    high = int(np.array([np.inf]).view(np.int64)[0])
+    if is_inlier(low):
+        return 0.0
+    if not is_inlier(high):
+        return np.inf
+    # Invariant: low is an outlier, high an inlier.
+    while high - low > 1:
+        middle = (low + high) // 2
+        if is_inlier(middle):
+            high = middle
+        else:
+            low = middle
+    return float(np.array([high], dtype=np.int64).view(np.float64)[0])
+
+
 def convert_sklearn_isolation_forest(
     scope,
     operator,
@@ -141,7 +178,6 @@ def convert_sklearn_isolation_forest(
     # score_samples = -2 ** (-depth_sum / (n_estimators * c(max_samples)))
     norm = _average_path_length([op.max_samples_])[0]
     n_estimators = len(op.estimators_)
-    label_tolerance = 0.0
 
     if norm == 0 or all(e.tree_.node_count == 1 for e in op.estimators_):
         # Every sample gets the same score: either max_samples is 1 and
@@ -188,6 +224,8 @@ def convert_sklearn_isolation_forest(
         decision = OnnxAdd(
             zeros, np.array([score - op.offset_], dtype=np.float64), op_version=opv
         )
+        # The decision is computed exactly as in scikit-learn.
+        outlier = OnnxLess(decision, np.array([0], dtype=np.float64), op_version=opv)
     else:
         # TreeEnsembleRegressor-1 only works in float32, too coarse for leaf
         # values such as depth + c(n) - 1: once rounded, a decision equal to
@@ -234,7 +272,10 @@ def convert_sklearn_isolation_forest(
         attrs["n_targets"] = parts.shape[0]
         for target_id, part in enumerate(parts):
             for (tree_id, node_id), weight in zip(leaves, part):
-                if weight != 0:
+                # Every leaf keeps a weight for the first target, even a null
+                # one: a leaf without any weight is not a valid leaf for every
+                # runtime (onnx.reference raises a KeyError).
+                if weight != 0 or target_id == 0:
                     attrs["target_treeids"].append(tree_id)
                     attrs["target_nodeids"].append(node_id)
                     attrs["target_ids"].append(target_id)
@@ -268,22 +309,31 @@ def convert_sklearn_isolation_forest(
         decision = OnnxAdd(
             score_samples, np.array([-op.offset_], dtype=np.float64), op_version=opv
         )
-        # The split representation reconstructs the mathematical depth sum
-        # more accurately than scikit-learn's sequential float64 additions.
-        # At an exact contamination boundary the two orders can differ by a
-        # few ulps. Apply a forward-error bound only to the label comparison;
-        # the score and decision outputs remain unmodified. Constant forests
-        # use the exact scikit-learn calculation above and need no tolerance.
-        label_tolerance = np.finfo(np.float64).eps * (n_estimators + 4)
+        # The label compares the depth sum with the smallest depth sum
+        # scikit-learn labels as an inlier, so it does not depend on the
+        # rounding of Pow. With one tree, the depth sum is exactly the leaf
+        # value scikit-learn adds, and the labels are equal. With more trees,
+        # scikit-learn adds the leaf values tree after tree in float64 while
+        # the split parts give the depth sum up to one rounding per part:
+        # both are within a relative (n_estimators + n_parts) * eps / 2 of the
+        # exact sum (all values are positive). A depth sum below the threshold
+        # by less than that error may be an inlier for scikit-learn (a
+        # decision of exactly 0 for a training sample at the contamination
+        # percentile), so the threshold is lowered by twice that bound. The
+        # score and decision outputs are not modified.
+        min_depth = _min_inlier_depth(n_estimators * norm, op.offset_)
+        if n_estimators > 1 and np.isfinite(min_depth):
+            min_depth -= (
+                np.finfo(np.float64).eps * (n_estimators + parts.shape[0]) * min_depth
+            )
+        outlier = OnnxLess(
+            depths, np.array([min_depth], dtype=np.float64), op_version=opv
+        )
 
-    # predict = -1 for outliers, 1 otherwise. The label is taken from the
-    # float64 decision, before it is cast to float32.
-    less = OnnxLess(
-        decision, np.array([-label_tolerance], dtype=np.float64), op_version=opv
-    )
+    # predict = -1 for outliers, 1 otherwise.
     predict = OnnxAdd(
         OnnxMul(
-            OnnxCast(less, op_version=opv, to=onnx_proto.TensorProto.INT64),
+            OnnxCast(outlier, op_version=opv, to=onnx_proto.TensorProto.INT64),
             np.array([-2], dtype=np.int64),
             op_version=opv,
         ),

@@ -114,6 +114,47 @@ class TestSklearnIsolationForest(unittest.TestCase):
         self._check_outputs(model, model_onnx, test)
 
     @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    def test_isolation_forest_warm_start_more_samples(self):
+        # The reverse case: the retained tree is a single leaf trained on one
+        # sample, whose value is 0. Every leaf must still have a target, or
+        # onnx.reference fails with a KeyError.
+        train = np.array([[0.0], [1.0]], dtype=np.float32)
+        test = np.array([[0.0], [1.0], [0.5], [10.0]], dtype=np.float32)
+        model = IsolationForest(
+            n_estimators=1, max_samples=1, warm_start=True, random_state=0
+        ).fit(train)
+        model.set_params(n_estimators=2, max_samples=2).fit(train)
+        self.assertEqual(model.max_samples_, 2)
+        self.assertEqual(model.estimators_[0].tree_.node_count, 1)
+        model_onnx = to_onnx(
+            model,
+            train,
+            options={"score_samples": True},
+            target_opset={"": TARGET_OPSET, "ai.onnx.ml": TARGET_OPSET_ML},
+        )
+        self._check_outputs(model, model_onnx, test)
+        self._check_reference_outputs(model, model_onnx, test)
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    def test_isolation_forest_negative_decision_near_zero(self):
+        # The decision of the shallow leaf is about -4.4e-16, an outlier for
+        # scikit-learn, which only checks the sign.
+        train = np.array([[0.0], [1.0], [2.0]], dtype=np.float32)
+        model = IsolationForest(
+            n_estimators=1, contamination=1e-15, random_state=0
+        ).fit(train)
+        decision = model.decision_function(train)
+        self.assertTrue(np.any((decision < 0) & (decision > -1e-15)))
+        model_onnx = to_onnx(
+            model,
+            train[:1],
+            options={"score_samples": True},
+            target_opset={"": TARGET_OPSET, "ai.onnx.ml": TARGET_OPSET_ML},
+        )
+        got = self._check_outputs(model, model_onnx, train)
+        self.assertIn(-1, got[0].ravel().tolist())
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
     def test_isolation_forest_constant_training_data(self):
         # Every tree is a single leaf, so scikit-learn scores every sample
         # -0.5 and the decision is 0 up to its float64 rounding, which
@@ -239,6 +280,16 @@ class TestSklearnIsolationForest(unittest.TestCase):
             assert_almost_equal(
                 model.score_samples(data), got[2].ravel(), decimal=decimal
             )
+        return got
+
+    def _check_reference_outputs(self, model, model_onnx, data, decimal=5):
+        from onnx.reference import ReferenceEvaluator
+
+        got = ReferenceEvaluator(model_onnx).run(None, {"X": data})
+        assert_almost_equal(model.predict(data), got[0].ravel())
+        assert_almost_equal(
+            model.decision_function(data), got[1].ravel(), decimal=decimal
+        )
         return got
 
     @staticmethod
