@@ -2,6 +2,12 @@
 
 ## 1.21.0
 
+* IsolationForest: the graph node count no longer grows with the number of trees
+  (one TreeEnsembleRegressor from `ai.onnx.ml` opset 1 for the whole forest),
+  scores are computed in float64 so labels match scikit-learn when the decision is
+  0, and `max_features < 1.0`, double and integer inputs are supported; the
+  converter now requires opset 7 or later for the main domain
+  [#1128](https://github.com/onnx/sklearn-onnx/issues/1128)
 * Fix ColumnTransformer boolean column masks, including remainder columns
 * Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
   skl2onnx still imports with scikit-learn 1.10, which removes them
