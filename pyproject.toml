@@ -63,6 +63,14 @@ include = ["skl2onnx*"]
 version = { attr = "skl2onnx.__version__" }
 dependencies = { file = "requirements.txt" }
 
+[tool.coverage.run]
+branch = true
+source = ["skl2onnx"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+
 
 [tool.ruff]
 # Keep the existing lint policy independent of the runtime minimum.
