@@ -13,6 +13,7 @@ from sklearn.tree import (
     ExtraTreeClassifier,
     ExtraTreeRegressor,
 )
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.datasets import make_classification, make_regression
 from skl2onnx.common.data_types import (
     BooleanTensorType,
@@ -52,6 +53,35 @@ _NAN_BEST_SPLITTER = _sklearn_version() >= pv.Version("1.3")
 
 
 class TestSklearnDecisionTreeModels(unittest.TestCase):
+    def test_multioutput_float32_threshold(self):
+        upper = np.float32(4)
+        lower = np.nextafter(upper, np.float32(0))
+        X = np.array([[lower], [upper]], dtype=np.float32)
+        y = np.array([[0, 1], [1, 0]])
+        for classifier in (
+            DecisionTreeClassifier(max_depth=1, random_state=0),
+            RandomForestClassifier(
+                n_estimators=2, bootstrap=False, max_depth=1, random_state=0
+            ),
+        ):
+            with self.subTest(classifier=type(classifier).__name__):
+                model = classifier.fit(X, y)
+                graph = convert_sklearn(
+                    model,
+                    initial_types=[("input", FloatTensorType([None, 1]))],
+                    target_opset=TARGET_OPSET,
+                    options={"zipmap": False},
+                )
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                labels, probabilities = session.run(None, {"input": X})
+                np.testing.assert_array_equal(model.predict(X), y)
+                np.testing.assert_array_equal(labels, y)
+                np.testing.assert_allclose(
+                    probabilities, np.stack(model.predict_proba(X))
+                )
+
     @unittest.skipIf(
         pv.Version(ort_version) <= pv.Version("0.3.0"),
         reason="No suitable kernel definition found for op Cast(9) (node Cast)",
