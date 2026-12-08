@@ -3,6 +3,7 @@
 import unittest
 
 from io import BytesIO
+from unittest import mock
 import numpy as np
 from numpy.testing import assert_almost_equal
 import onnx
@@ -25,6 +26,7 @@ from skl2onnx.algebra.onnx_ops import (
     OnnxArgMin,
     OnnxSqrt,
     OnnxArrayFeatureExtractor,
+    OnnxIdentity,
     OnnxMul,
     OnnxPad,
     OnnxBatchNormalization,
@@ -535,6 +537,60 @@ class TestOnnxOperators(unittest.TestCase):
         )
         nn_onnx = node.to_onnx({"X": X}, target_opset=TARGET_OPSET)
         self.assertEqual(len(nn_onnx.graph.output), 1)
+
+    def test_verify_add_to_raises_without_state(self):
+        node = OnnxAdd("X", "X", op_version=TARGET_OPSET)
+        with self.assertRaises(RuntimeError):
+            node._verify_add_to_()
+
+    def test_verify_add_to_is_memoized_on_shared_dag_nodes(self):
+        # Builds a chain where every level reuses the SAME previous node as
+        # both of its own inputs. This is the shape a ColumnTransformer or
+        # Pipeline produces when a step (e.g. an imputer or cast) feeds more
+        # than one downstream consumer: a DAG, not a tree. A naive
+        # _verify_add_to_ walk revisits that shared node once per path
+        # reaching it, which doubles at every level.
+        n_levels = 20
+        node = OnnxIdentity("X", op_version=TARGET_OPSET)
+        for i in range(n_levels):
+            kwargs = {"op_version": TARGET_OPSET}
+            if i == n_levels - 1:
+                kwargs["output_names"] = ["Y"]
+            node = OnnxAdd(node, node, **kwargs)
+
+        X = np.array([[1.0, 2.0]], dtype=np.float32)
+        call_count = 0
+        original = OnnxOperator._verify_add_to_
+
+        def counting_verify(self):
+            nonlocal call_count
+            call_count += 1
+            return original(self)
+
+        with mock.patch.object(OnnxOperator, "_verify_add_to_", counting_verify):
+            node.to_onnx(
+                {"X": X},
+                outputs=[("Y", FloatTensorType([None, 2]))],
+                target_opset=TARGET_OPSET,
+            )
+
+        # Memoized: each node is verified once; building the graph also
+        # triggers a handful of redundant add_to() calls on already-built
+        # shared nodes, each a cheap no-op short-circuit, so this stays a
+        # small multiple of n_levels. Unmemoized, this chain triggers
+        # 2 ** (n_levels + 1) - 1 calls (2097151 for n_levels=20), so a
+        # generous linear bound still leaves an enormous, unmistakable
+        # margin below any exponential blowup.
+        self.assertLessEqual(call_count, 5 * n_levels + 10)
+        self.assertGreater(call_count, n_levels)
+
+        # Once a node has been verified, re-verifying it directly is O(1):
+        # the fix doesn't just make a single walk linear, it makes every
+        # later verification of an already-built node an instant no-op.
+        call_count = 0
+        with mock.patch.object(OnnxOperator, "_verify_add_to_", counting_verify):
+            node._verify_add_to_()
+        self.assertEqual(call_count, 1)
 
 
 if __name__ == "__main__":

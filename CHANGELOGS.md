@@ -2,6 +2,9 @@
 
 ## 1.21.0
 
+* Fix exponential-time graph verification in OnnxOperator.add_to for shared
+  (DAG-shaped) nodes, e.g. a preprocessing step feeding more than one
+  downstream consumer
 * Remove cyclic dependencies between converter and parser registration and between
   algebra operators and their generated subclasses, preserving existing APIs.
 * Fix ColumnTransformer boolean column masks, including remainder columns
