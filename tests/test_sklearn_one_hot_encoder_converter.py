@@ -87,7 +87,9 @@ class TestSklearnOneHotEncoderConverter(unittest.TestCase):
                     graph.SerializeToString(), providers=["CPUExecutionProvider"]
                 )
                 result = sess.run(None, {"X": known})[0]
-                numpy.testing.assert_array_equal(result, model.transform(known).toarray())
+                numpy.testing.assert_array_equal(
+                    result, model.transform(known).toarray()
+                )
                 with self.assertRaisesRegex(OrtFail, "(?i)unknown category"):
                     sess.run(None, {"X": unknown})
 
