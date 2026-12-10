@@ -979,6 +979,21 @@ def _document_converter(nodes, converter):
                     _document_converter(graph.node, converter)
 
 
+def _call_converter(conv, scope, operator, container):
+    """Run a converter and document the nodes and local functions it creates."""
+    first_node = len(container.nodes)
+    conv(scope, operator, container)
+    if isinstance(conv, _registration.RegisteredConverter):
+        converter = str(operator.type)
+    else:
+        converter = getattr(conv, "__qualname__", type(conv).__qualname__)
+    _document_converter(container.nodes[first_node:], converter)
+    # Function initializers become Constant nodes during serialization.
+    for function in container.local_functions.values():
+        if function._function_converter is None:
+            function._function_converter = converter
+
+
 class Topology:
     """
     Holds instances on :class:`Scope <skl2onnx.common._topology.Scope>` and
@@ -1165,17 +1180,7 @@ class Topology:
             "".join(str(i.is_fed) for i in operator.inputs),
             "".join(str(i.is_fed) for i in operator.outputs),
         )
-        first_node = len(container.nodes)
-        conv(self.scopes[0], operator, container)
-        if isinstance(conv, _registration.RegisteredConverter):
-            converter = str(operator.type)
-        else:
-            converter = getattr(conv, "__qualname__", type(conv).__qualname__)
-        _document_converter(container.nodes[first_node:], converter)
-        # Function initializers become Constant nodes during serialization.
-        for function in container.local_functions.values():
-            if function._function_converter is None:
-                function._function_converter = converter
+        _call_converter(conv, self.scopes[0], operator, container)
         logger.debug("[Conv] end - %r", operator)
 
     def call_shape_calculator(self, operator):
