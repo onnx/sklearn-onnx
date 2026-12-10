@@ -15,6 +15,7 @@ try:
 except ImportError:
     ReferenceEvaluator = None
 from onnxruntime import InferenceSession, __version__ as ort_version
+from onnxruntime.capi.onnxruntime_pybind11_state import Fail as OrtFail
 from sklearn import __version__ as sklearn_version
 from sklearn.preprocessing import OneHotEncoder
 from sklearn.pipeline import make_pipeline, Pipeline
@@ -73,6 +74,22 @@ class TestSklearnOneHotEncoderConverter(unittest.TestCase):
                 0
             ]
             np.testing.assert_array_equal(result, model.transform(x).toarray())
+
+    def test_default_policy_rejects_unknown_numeric_category(self):
+        train = numpy.array([[0.0], [1.0]], dtype=numpy.float32)
+        known = train[:1]
+        unknown = numpy.array([[0.5]], dtype=numpy.float32)
+        model = OneHotEncoder().fit(train)
+        for opset in (8, 18):
+            with self.subTest(opset=opset):
+                graph = to_onnx(model, known, target_opset=opset)
+                sess = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                result = sess.run(None, {"X": known})[0]
+                numpy.testing.assert_array_equal(result, model.transform(known).toarray())
+                with self.assertRaisesRegex(OrtFail, "(?i)unknown category"):
+                    sess.run(None, {"X": unknown})
 
     def test_numeric_unknowns_at_older_opsets(self):
         for dtype in (numpy.float32, numpy.float64):
