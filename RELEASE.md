@@ -1,8 +1,10 @@
 # Release process
 
 Release candidates and final releases are made from commits merged into `main`.
-Agree on the release scope with maintainers and choose a release manager before
-starting. In the examples below, replace `1.21.0` with the intended version.
+Agree on the release scope with maintainers and choose a human release manager
+before starting. Agents may prepare release materials for review, but must not
+create or publish GitHub releases, push release tags, or approve deployments.
+In the examples below, replace `1.21.0` with the intended version.
 
 ## Prepare the release
 
@@ -13,8 +15,9 @@ starting. In the examples below, replace `1.21.0` with the intended version.
    dependency requirements and the versions covered by CI.
 3. Confirm that the release manager can create GitHub releases and that the
    `release` environment and PyPI trusted publisher are configured for
-   `.github/workflows/release.yml`. Check any environment approval or tag
-   restrictions before publishing.
+   `.github/workflows/release.yml`. Confirm that required human reviewers are
+   configured, self-review is prevented, and administrator bypass is disabled.
+   Check any environment tag restrictions before publishing.
 4. Validate the intended release commit: review the complete CI results,
    including external status checks, and investigate failures. Build the wheel
    and source distribution, run `twine check`, and test installation and
@@ -28,15 +31,18 @@ starting. In the examples below, replace `1.21.0` with the intended version.
    checks pass.
 2. Verify that the exact merged commit on `main` has passed the relevant checks
    and that its package version matches the intended tag. Check that the tag
-   does not already exist. Create a GitHub
-   release targeting that commit, with tag `1.21.0rc1`, and mark it as a
+   does not already exist. The human release manager creates and publishes the
+   GitHub release targeting that commit, with tag `1.21.0rc1`, marked as a
    **pre-release**. Include testing instructions and known issues in the notes.
 3. Publishing the GitHub release triggers
    [release.yml](.github/workflows/release.yml), which builds the distributions,
    checks their metadata and publishes them to PyPI using trusted publishing.
-   Check the workflow result and verify both artifacts and their metadata on
-   PyPI. The workflow publishes pre-releases to the production PyPI project,
-   not TestPyPI.
+   The job waits for an independent human approval of the `release` environment
+   before it runs. The environment gate protects the PyPI workflow; it does not
+   prevent a person or credential with repository write access from creating a
+   GitHub release. Check the workflow result and verify both artifacts and
+   their metadata on PyPI. Pre-releases are uploaded to production PyPI, not
+   TestPyPI.
 4. Ask users and maintainers to test the candidate. Install it explicitly with
    `python -m pip install --pre skl2onnx==1.21.0rc1`, and compare representative
    ONNX Runtime predictions with scikit-learn.
@@ -51,9 +57,10 @@ starting. In the examples below, replace `1.21.0` with the intended version.
    and release notes. Open a PR that sets `__version__` to `1.21.0`, without
    an `rc` suffix. Review and merge it into `main` after checks pass.
 2. Check the exact merged commit, its complete CI results and the package
-   version, and confirm the tag does not already exist. Create a GitHub release
-   targeting that commit with the matching tag
-   `1.21.0`; publish it as a final release.
+   version, and confirm the tag does not already exist. The human release
+   manager creates and publishes a GitHub final release targeting that commit
+   with the matching tag `1.21.0`. An independent human approves the protected
+   publishing job.
 3. Verify that the release workflow succeeded and that PyPI has the expected
    version, wheel and source distribution. Install the published package in a
    clean environment and run a representative conversion and inference check.
