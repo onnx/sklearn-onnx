@@ -5,7 +5,7 @@ Main entry point to the converter from the *scikit-learn* to *onnx*.
 """
 
 __version__ = "1.21.0rc1"
-__author__ = "ONNX Contributors"
+__author__ = "Microsoft"
 __producer__ = "skl2onnx"
 __producer_version__ = __version__
 __domain__ = "ai.onnx"
