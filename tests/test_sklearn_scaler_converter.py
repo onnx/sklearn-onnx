@@ -105,8 +105,9 @@ class TestSklearnScalerConverter(unittest.TestCase):
             target_opset=TARGET_OPSET,
             black_op={"Normalizer", "Scaler"},
         )
-        self.assertNotIn("Normalizer", str(model_onnx))
-        self.assertNotIn("Scaler", str(model_onnx))
+        op_types = {node.op_type for node in model_onnx.graph.node}
+        self.assertNotIn("Normalizer", op_types)
+        self.assertNotIn("Scaler", op_types)
         dump_data_and_model(
             data, model, model_onnx, basename="SklearnStandardScalerBlackList"
         )
@@ -175,8 +176,9 @@ class TestSklearnScalerConverter(unittest.TestCase):
             options={id(model): {"div": "div_cast"}},
             target_opset=TARGET_OPSET,
         )
-        assert 'op_type: "Div"' in str(model_onnx)
-        assert 'caler"' not in str(model_onnx)
+        op_types = {node.op_type for node in model_onnx.graph.node}
+        self.assertIn("Div", op_types)
+        self.assertNotIn("Scaler", op_types)
         assert "double_data:" in str(model_onnx)
         self.assertTrue(model_onnx is not None)
         dump_data_and_model(
