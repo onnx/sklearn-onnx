@@ -31,6 +31,7 @@ from ..algebra.onnx_ops import (
     OnnxLess,
     OnnxLessOrEqual,
     OnnxAnd,
+    OnnxEqual,
     OnnxWhere,
     OnnxGather,
     OnnxConcat,
@@ -81,6 +82,17 @@ def _bspline_design_matrix_onnx(x_col, t, k, dtype, opv, extrapolate_boundary=Fa
     B_interior = OnnxCast(
         OnnxAnd(geq, lt, op_version=opv), to=proto_dtype, op_version=opv
     )
+
+    if k == 0:
+        # The last interval includes the right endpoint of a degree-zero spline.
+        right_endpoint = np.zeros_like(t_right)
+        right_endpoint[0, -1] = 1
+        B_interior = OnnxWhere(
+            OnnxEqual(x, t_right[:, -1:], op_version=opv),
+            right_endpoint,
+            B_interior,
+            op_version=opv,
+        )
 
     if extrapolate_boundary:
         # For x < xmin: use first valid interval (index k).

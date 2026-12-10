@@ -27,10 +27,8 @@ def _fetch_scores(
         container.add_options(id(model), {"raw_scores": raw_scores})
     this_operator.inputs.append(inputs)
     if is_regressor:
-        output_proba = scope.declare_local_variable(
-            "sv_variable", inputs.type.__class__()
-        )
-        this_operator.outputs.append(output_proba)
+        output = scope.declare_local_variable("sv_variable", inputs.type.__class__())
+        this_operator.outputs.append(output)
     else:
         label_name = scope.declare_local_variable("sv_label", Int64TensorType())
         this_operator.outputs.append(label_name)
@@ -38,9 +36,9 @@ def _fetch_scores(
             "sv_prob_tensor", inputs.type.__class__()
         )
         this_operator.outputs.append(output_proba)
+        output = label_name if use_labels else output_proba
 
     proto_type = guess_proto_type(inputs.type)
-    output = label_name if use_labels else output_proba
     new_name = scope.get_unique_variable_name(output.full_name + "_castio")
     apply_cast(scope, output.full_name, new_name, container, to=proto_type)
     if use_labels:
@@ -74,41 +72,26 @@ def _transform_regressor(scope, operator, container, model):
 def _transform(scope, operator, container, model):
     merged_prob_tensor = scope.get_unique_variable_name("stack_tra_merged_prob_tensor")
 
-    predictions = [
-        _fetch_scores(
+    predictions = []
+    binary = len(model.classes_) == 2
+    for estimator, method in zip(model.estimators_, model.stack_method_):
+        scores = _fetch_scores(
             scope,
             container,
-            est,
+            estimator,
             operator.inputs[0],
-            raw_scores=meth == "decision_function",
-            use_labels=meth == "predict",
+            raw_scores=method == "decision_function",
+            use_labels=method == "predict",
         )
-        for est, meth in zip(model.estimators_, model.stack_method_)
-        if est != "drop"
-    ]
-
-    op = operator.raw_operator
-    select_lact_column = len(op.classes_) == 2 and all(
-        op.stack_method_[est_idx] == "predict_proba"
-        for est_idx in range(0, len(op.estimators_))
-    )
-    if select_lact_column:
-        column_index_name = scope.get_unique_variable_name("stack_tr_column_index")
-        container.add_initializer(
-            column_index_name, onnx_proto.TensorProto.INT64, [], [1]
-        )
-        new_predictions = []
-        for ipred, pred in enumerate(predictions):
-            prob1 = scope.get_unique_variable_name("stack_tr_prob%d" % ipred)
-            container.add_node(
-                "ArrayFeatureExtractor",
-                [pred, column_index_name],
-                prob1,
-                name=scope.get_unique_operator_name("SV_AFE"),
-                op_domain="ai.onnx.ml",
-            )
-            new_predictions.append(prob1)
-        predictions = new_predictions
+        if binary and method in ("predict_proba", "decision_function"):
+            # sklearn keeps the positive-class probability or one binary margin.
+            # Binary ONNX score tensors put the positive class in the last column.
+            index = scope.get_unique_variable_name("stack_positive_index")
+            container.add_initializer(index, onnx_proto.TensorProto.INT64, [1], [-1])
+            selected = scope.get_unique_variable_name("stack_positive_score")
+            container.add_node("Gather", [scores, index], selected, axis=1)
+            scores = selected
+        predictions.append(scores)
 
     _add_passthrough_connection(operator, predictions)
 

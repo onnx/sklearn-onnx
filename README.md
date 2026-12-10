@@ -91,3 +91,5 @@ ruff check .
 
 ## License
 [Apache License v2.0](LICENSE)
+
+See [docs/reuse.md](docs/reuse.md) for the licensing metadata audit.
