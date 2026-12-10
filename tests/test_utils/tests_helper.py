@@ -444,7 +444,9 @@ def dump_data_and_model(
         with open(dest, "wb") as f:
             try:
                 pickle.dump(model, f)
-            except AttributeError as e:
+            except (AttributeError, pickle.PicklingError) as e:
+                # Python 3.14 raises PicklingError instead of AttributeError
+                # for objects that cannot be pickled, such as local lambdas.
                 print(
                     "[dump_data_and_model] cannot pickle model '{}' due to {}.".format(
                         dest, e
