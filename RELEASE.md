@@ -15,9 +15,9 @@ In the examples below, replace `1.21.0` with the intended version.
    dependency requirements and the versions covered by CI.
 3. Confirm that the release manager can create GitHub releases and that the
    `release` environment and PyPI trusted publisher are configured for
-   `.github/workflows/release.yml`. Confirm that required human reviewers are
-   configured, self-review is prevented, and administrator bypass is disabled.
-   Check any environment tag restrictions before publishing.
+   `.github/workflows/release.yml`. Confirm that human reviewers are configured
+   and check the current self-review, administrator bypass, wait timer and tag
+   restriction settings before publishing.
 4. Validate the intended release commit: review the complete CI results,
    including external status checks, and investigate failures. Build the wheel
    and source distribution, run `twine check`, and test installation and
@@ -37,8 +37,11 @@ In the examples below, replace `1.21.0` with the intended version.
 3. Publishing the GitHub release triggers
    [release.yml](.github/workflows/release.yml), which builds the distributions,
    checks their metadata and publishes them to PyPI using trusted publishing.
-   The job waits for an independent human approval of the `release` environment
-   before it runs. The environment gate protects the PyPI workflow; it does not
+   The job waits for approval of the `release` environment and its configured
+   wait timer before it runs, unless an administrator bypasses the rules when
+   bypass is enabled. The release process requires a human reviewer to approve
+   the deployment even when bypass is available; agents must not approve it.
+   The environment gate protects the PyPI workflow; it does not
    prevent a person or credential with repository write access from creating a
    GitHub release. Check the workflow result and verify both artifacts and
    their metadata on PyPI. Pre-releases are uploaded to production PyPI, not
@@ -59,7 +62,7 @@ In the examples below, replace `1.21.0` with the intended version.
 2. Check the exact merged commit, its complete CI results and the package
    version, and confirm the tag does not already exist. The human release
    manager creates and publishes a GitHub final release targeting that commit
-   with the matching tag `1.21.0`. An independent human approves the protected
+   with the matching tag `1.21.0`. A human reviewer approves the protected
    publishing job.
 3. Verify that the release workflow succeeded and that PyPI has the expected
    version, wheel and source distribution. Install the published package in a
