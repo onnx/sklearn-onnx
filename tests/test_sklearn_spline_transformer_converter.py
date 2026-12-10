@@ -14,11 +14,36 @@ except ImportError:
 
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import DoubleTensorType, FloatTensorType
-from test_utils import dump_data_and_model, TARGET_OPSET
+from test_utils import dump_data_and_model, TARGET_OPSET, InferenceSessionEx
 
 
 @unittest.skipIf(SplineTransformer is None, reason="SplineTransformer not available")
 class TestSklearnSplineTransformer(unittest.TestCase):
+    def test_spline_transformer_degree_zero_right_endpoint(self):
+        for dtype, tensor_type in (
+            (np.float32, FloatTensorType),
+            (np.float64, DoubleTensorType),
+        ):
+            train = np.arange(5, dtype=dtype).reshape(-1, 1)
+            query = np.array(
+                [0, 0.5, 1, 3, np.nextafter(dtype(4), dtype(0)), 4], dtype=dtype
+            ).reshape(-1, 1)
+            for extrapolation in ("constant", "continue", "error", "periodic"):
+                with self.subTest(dtype=dtype, extrapolation=extrapolation):
+                    model = SplineTransformer(
+                        n_knots=5, degree=0, extrapolation=extrapolation
+                    ).fit(train)
+                    graph = convert_sklearn(
+                        model,
+                        initial_types=[("X", tensor_type([None, 1]))],
+                        target_opset=TARGET_OPSET,
+                    )
+                    session = InferenceSessionEx(
+                        graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    actual = session.run(None, {"X": query})[0]
+                    np.testing.assert_array_equal(actual, model.transform(query))
+
     def _get_train_data(self, n_features=1, n_samples=50, seed=42):
         rng = np.random.default_rng(seed)
         return (rng.random((n_samples, n_features)) * 5).astype(np.float32)

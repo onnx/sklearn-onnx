@@ -1,0 +1,23 @@
+name: REUSE audit (informational)
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  reuse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install REUSE tool
+        run: python -m pip install reuse==6.3.0
+      - name: Audit licensing metadata
+        shell: bash
+        run: |
+          if ! reuse lint; then
+            echo '::warning::REUSE audit found unresolved metadata or another error; see the log.'
+            echo 'REUSE audit did not pass. See the log for details.' >> "$GITHUB_STEP_SUMMARY"
+          fi
