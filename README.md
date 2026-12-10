@@ -66,6 +66,7 @@ pred_onx = sess.run([label_name], {input_name: X_test.astype(np.float32)})[0]
 
 ## Contribute
 We welcome contributions in the form of feedback, ideas, or code.
+See [RELEASE.md](RELEASE.md) for the release preparation and publishing process.
 
 Install the local test, lint, and build dependencies with:
 
