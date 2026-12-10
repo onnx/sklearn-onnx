@@ -1,0 +1,9 @@
+version = 1
+
+# These files introduce the REUSE audit. Existing files require a separate
+# provenance review before their copyright and licensing metadata is added.
+[[annotations]]
+path = ["REUSE.toml", ".github/workflows/reuse.yml", "docs/reuse.md"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "ONNX Project Contributors"
+SPDX-License-Identifier = "Apache-2.0"
