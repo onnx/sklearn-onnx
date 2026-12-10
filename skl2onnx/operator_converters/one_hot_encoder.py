@@ -218,6 +218,24 @@ def convert_sklearn_one_hot_encoder(
                 )
             else:
                 codes = scope.get_unique_variable_name("category_index")
+                if container.target_opset < 12:
+                    fallback_bias = scope.get_unique_variable_name("fallback_bias")
+                    scores = scope.get_unique_variable_name("category_scores")
+                    container.add_initializer(
+                        fallback_bias,
+                        onnx_proto.TensorProto.FLOAT,
+                        [len(lookup_keys)],
+                        [-0.5] + [0.0] * len(categories),
+                    )
+                    apply_sub(
+                        scope,
+                        [flags, fallback_bias],
+                        scores,
+                        container,
+                        axis=1,
+                        broadcast=1,
+                    )
+                    flags = scores
                 container.add_node("ArgMax", flags, codes, axis=1, keepdims=1)
                 name = codes
                 attrs["cats_int64s"] = np.arange(1, len(categories) + 1, dtype=np.int64)
