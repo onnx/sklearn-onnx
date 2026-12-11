@@ -25,6 +25,14 @@ jobs:
         include:
           - os: ubuntu-latest
             sklearn_version: '==1.9.0'
+            documentation: 0
+            numpy_version: '>=2.0'
+            scipy_version: '>=1.7.0'
+            onnx_version: 'onnx==1.23.2'
+            onnxrt_version: 'onnxruntime==1.30.0'
+            python_version: '3.14'
+          - os: ubuntu-latest
+            sklearn_version: '==1.9.0'
             documentation: 1
             numpy_version: '>=2.0'
             scipy_version: '>=1.7.0'
@@ -148,9 +156,22 @@ jobs:
           python -c "from skl2onnx import __max_supported_opset__;print('__max_supported_opset__', __max_supported_opset__)"
           python -c "import onnx.defs;print('onnx_opset_version', onnx.defs.onnx_opset_version())"
   
+      - name: Run tests with coverage
+        if: matrix.documentation == 1
+        run: |
+          pytest tests --cov=skl2onnx --cov-report=term-missing --cov-report=xml --cov-fail-under=80 --maxfail=10 --durations=10
+
       - name: Run tests
+        if: matrix.documentation != 1
         run: |
           pytest tests --maxfail=10 --durations=10
+
+      - name: Upload coverage report
+        if: matrix.documentation == 1 && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.xml
 
       - name: Run documentation tests
         if: matrix.documentation == 1
@@ -166,3 +187,29 @@ jobs:
         with:
           name: wheel-linux-${{ strategy.job-index }}
           path: dist/*.whl
+
+  external-converters:
+    name: External converter integrations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
+          python -m pip install -e ".[external]"
+
+      - name: Run external converter tests
+        run: pytest tests_onnxmltools --maxfail=5 --durations=10
