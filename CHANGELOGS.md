@@ -1,5 +1,10 @@
 # Change Logs
 
+## 1.22.0
+
+* Test and declare Python 3.14 support
+  [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
+
 ## 1.21.0
 
 * Require Python 3.10 or later; Python 3.8 and 3.9 are no longer supported
