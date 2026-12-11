@@ -46,6 +46,21 @@ def max_categories_support():
 
 
 class TestSklearnOrdinalEncoderConverter(unittest.TestCase):
+    def test_boolean_categories(self):
+        data = np.array([[False, True], [True, False], [False, False]])
+        for columns in (1, 2):
+            with self.subTest(columns=columns):
+                x = data[:, :columns]
+                encoder = OrdinalEncoder(
+                    handle_unknown="use_encoded_value", unknown_value=-1, dtype=np.int64
+                ).fit(x[:1])
+                graph = to_onnx(encoder, x[:1], target_opset=TARGET_OPSET)
+                sess = onnxruntime.InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                result = sess.run(None, {"X": x})[0]
+                np.testing.assert_array_equal(result, encoder.transform(x))
+
     def test_exported_double_categories_and_missing(self):
         from skl2onnx import to_onnx
         from test_utils import InferenceSessionEx
