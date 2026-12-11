@@ -4,6 +4,9 @@
 
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
+* Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
+  (or a numpy scalar) instead of raising "Unsupported proposed value"
+  [#1332](https://github.com/onnx/sklearn-onnx/pull/1332).
 
 ## 1.21.0
 
@@ -42,8 +45,6 @@
   and propagate pipeline `raw_scores` options [#1247](https://github.com/onnx/sklearn-onnx/pull/1247).
 * Remove cyclic dependencies between converter and parser registration and between
   algebra operators and their generated subclasses, preserving existing APIs.
-* Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
-  (or a numpy scalar) instead of raising "Unsupported proposed value"
 * Fix ColumnTransformer boolean column masks, including remainder columns
 * Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
   skl2onnx still imports with scikit-learn 1.10, which removes them
