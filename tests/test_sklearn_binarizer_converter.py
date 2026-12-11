@@ -9,7 +9,11 @@ import numpy as np
 import onnx
 from sklearn.preprocessing import Binarizer
 from skl2onnx import convert_sklearn
-from skl2onnx.common.data_types import DoubleTensorType, FloatTensorType, Int64TensorType
+from skl2onnx.common.data_types import (
+    DoubleTensorType,
+    FloatTensorType,
+    Int64TensorType,
+)
 from test_utils import dump_data_and_model, TARGET_OPSET
 
 
