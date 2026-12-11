@@ -2,7 +2,8 @@
 
 
 from ..proto import onnx_proto
-from ..common.data_types import DoubleTensorType
+from ..common.data_types import DoubleTensorType, Int64TensorType
+from ..common._apply_operation import apply_cast
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
@@ -38,6 +39,17 @@ def convert_sklearn_binarizer(
         )
         return
 
+    is_int64 = isinstance(operator.inputs[0].type, Int64TensorType)
+    output_name = operator.outputs[0].full_name
+    if is_int64:
+        # ONNX Runtime only implements Binarizer for float inputs.
+        cast_name = scope.get_unique_variable_name("cast_input")
+        apply_cast(
+            scope, feature_name, cast_name, container, to=onnx_proto.TensorProto.FLOAT
+        )
+        feature_name = cast_name
+        output_name = scope.get_unique_variable_name("binarized")
+
     op_type = "Binarizer"
     attrs = {
         "name": scope.get_unique_operator_name(op_type),
@@ -46,10 +58,18 @@ def convert_sklearn_binarizer(
     container.add_node(
         op_type,
         feature_name,
-        operator.output_full_names,
+        output_name,
         op_domain="ai.onnx.ml",
         **attrs,
     )
+    if is_int64:
+        apply_cast(
+            scope,
+            output_name,
+            operator.output_full_names,
+            container,
+            to=onnx_proto.TensorProto.INT64,
+        )
 
 
 register_converter("SklearnBinarizer", convert_sklearn_binarizer)

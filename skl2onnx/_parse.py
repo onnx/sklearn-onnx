@@ -25,7 +25,7 @@ from sklearn.model_selection import GridSearchCV
 from sklearn.neighbors import NearestNeighbors, LocalOutlierFactor
 from sklearn.mixture import GaussianMixture, BayesianGaussianMixture
 from sklearn.multioutput import MultiOutputClassifier
-from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
+from sklearn.preprocessing import Binarizer, OneHotEncoder, OrdinalEncoder
 from sklearn.pipeline import Pipeline
 from sklearn.svm import LinearSVC, NuSVC, OneClassSVM, SVC
 
@@ -245,7 +245,7 @@ def _parse_sklearn_simple_model(scope, model, inputs, custom_parsers=None, alias
                 "score_samples", guess_tensor_type(inputs[0].type)
             )
             this_operator.outputs.append(scores_var)
-    elif type(model) in {SimpleImputer, Imputer}:
+    elif type(model) in {SimpleImputer, Imputer, Binarizer}:
         if isinstance(inputs[0].type, (Int64TensorType, StringTensorType)):
             otype = inputs[0].type.__class__()
         else:

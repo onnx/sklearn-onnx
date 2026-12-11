@@ -4,6 +4,7 @@
 
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
+* Fix Binarizer conversion for int64 inputs and preserve the output type
 
 ## 1.21.0
 
