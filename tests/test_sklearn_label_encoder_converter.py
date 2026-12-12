@@ -5,13 +5,16 @@
 import unittest
 import packaging.version as pv
 import numpy as np
-from onnxruntime import __version__ as ort_version
+from onnxruntime import InferenceSession, __version__ as ort_version
 from sklearn.preprocessing import LabelEncoder
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import (
+    BooleanTensorType,
     FloatTensorType,
+    Int32TensorType,
     Int64TensorType,
     StringTensorType,
+    UInt8TensorType,
 )
 from test_utils import dump_data_and_model, TARGET_OPSET
 
@@ -19,6 +22,26 @@ ort_version = ".".join(ort_version.split(".")[:2])
 
 
 class TestSklearnLabelEncoderConverter(unittest.TestCase):
+    def test_integral_label_inputs(self):
+        for dtype, tensor_type in [
+            (np.bool_, BooleanTensorType),
+            (np.int32, Int32TensorType),
+            (np.uint8, UInt8TensorType),
+        ]:
+            with self.subTest(dtype=dtype):
+                data = np.array([255, 0, 1, 255], dtype=dtype)
+                model = LabelEncoder().fit(data)
+                converted = convert_sklearn(
+                    model,
+                    initial_types=[("input", tensor_type([None]))],
+                    target_opset=TARGET_OPSET,
+                )
+                session = InferenceSession(
+                    converted.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                actual = session.run(None, {"input": data})[0]
+                np.testing.assert_array_equal(actual, model.transform(data))
+
     @unittest.skipIf(
         pv.Version(ort_version) < pv.Version("0.3.0"), reason="onnxruntime too old"
     )

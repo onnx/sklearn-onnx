@@ -3,8 +3,18 @@
 
 import copy
 from ..common._registration import register_shape_calculator
-from ..common.data_types import FloatTensorType
-from ..common.data_types import Int64TensorType, StringTensorType
+from ..common.data_types import (
+    BooleanTensorType,
+    FloatTensorType,
+    Int8TensorType,
+    Int16TensorType,
+    Int32TensorType,
+    Int64TensorType,
+    StringTensorType,
+    UInt8TensorType,
+    UInt16TensorType,
+    UInt32TensorType,
+)
 from ..common.utils import check_input_and_output_numbers
 from ..common.utils import check_input_and_output_types
 
@@ -16,7 +26,19 @@ def calculate_sklearn_label_encoder_output_shapes(operator):
     """
     check_input_and_output_numbers(operator, output_count_range=1)
     check_input_and_output_types(
-        operator, good_input_types=[FloatTensorType, Int64TensorType, StringTensorType]
+        operator,
+        good_input_types=[
+            BooleanTensorType,
+            FloatTensorType,
+            Int8TensorType,
+            Int16TensorType,
+            Int32TensorType,
+            Int64TensorType,
+            StringTensorType,
+            UInt8TensorType,
+            UInt16TensorType,
+            UInt32TensorType,
+        ],
     )
 
     input_shape = copy.deepcopy(operator.inputs[0].type.shape)
