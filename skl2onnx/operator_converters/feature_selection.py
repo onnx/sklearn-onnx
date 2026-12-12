@@ -2,6 +2,7 @@
 
 
 from ..proto import onnx_proto
+from ..common.data_types import BooleanTensorType
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
@@ -25,6 +26,16 @@ def convert_sklearn_feature_selection(
     container.add_initializer(
         column_indices_name, onnx_proto.TensorProto.INT64, [len(index)], index
     )
+
+    if isinstance(operator.inputs[0].type, BooleanTensorType):
+        # ArrayFeatureExtractor does not accept boolean tensors.
+        container.add_node(
+            "Gather",
+            [operator.inputs[0].full_name, column_indices_name],
+            output_name,
+            axis=1,
+        )
+        return
 
     container.add_node(
         "ArrayFeatureExtractor",

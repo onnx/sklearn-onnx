@@ -26,11 +26,25 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 from skl2onnx import convert_sklearn
-from skl2onnx.common.data_types import Int64TensorType, FloatTensorType
+from skl2onnx.common.data_types import (
+    BooleanTensorType,
+    Int64TensorType,
+    FloatTensorType,
+)
 from test_utils import dump_data_and_model, TARGET_OPSET
 
 
 class TestSklearnFeatureSelectionConverters(unittest.TestCase):
+    def test_variance_threshold_boolean(self):
+        X = np.array([[True, False, False], [False, False, True], [True, False, True]])
+        model = VarianceThreshold().fit(X)
+        model_onnx = convert_sklearn(
+            model,
+            initial_types=[("input", BooleanTensorType([None, 3]))],
+            target_opset=TARGET_OPSET,
+        )
+        dump_data_and_model(X, model, model_onnx, basename="SklearnSelectBoolean")
+
     def test_variance_threshold_first_feature_only(self):
         X = np.array([[1, 0], [2, 0], [3, 0]], dtype=np.float32)
         model = VarianceThreshold().fit(X)
