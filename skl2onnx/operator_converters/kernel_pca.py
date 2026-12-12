@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import numpy as np
-from sklearn.preprocessing import normalize
+from sklearn.preprocessing import Normalizer, normalize
 from ..algebra.complex_functions import onnx_cdist
 from ..algebra.onnx_ops import (
     OnnxMatMul,
@@ -12,7 +12,6 @@ from ..algebra.onnx_ops import (
     OnnxMul,
     OnnxPow,
     OnnxTanh,
-    OnnxSqrt,
     OnnxExp,
     OnnxReduceSumApi11,
 )
@@ -86,17 +85,8 @@ def kernel_pca_converter(
     elif kernel == "cosine":
         yn = normalize(op.X_fit_, copy=True)
         ynt = yn.astype(dtype)
-        norm = OnnxSqrt(
-            OnnxReduceSumApi11(
-                OnnxPow(X, np.array([2], dtype=np.int64), op_version=op_version),
-                axes=[1],
-                op_version=op_version,
-                keepdims=1,
-            ),
-            op_version=op_version,
-        )
         dist = OnnxMatMul(
-            OnnxDiv(X, norm, op_version=op_version),
+            OnnxSubEstimator(Normalizer(), X, op_version=op_version),
             OnnxTranspose(ynt, perm=[1, 0], op_version=op_version),
             op_version=op_version,
         )

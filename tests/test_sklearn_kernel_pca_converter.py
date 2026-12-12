@@ -4,7 +4,7 @@
 import unittest
 import packaging.version as pv
 import numpy as np
-from onnxruntime import __version__ as ort_version
+from onnxruntime import InferenceSession, __version__ as ort_version
 from sklearn.datasets import load_diabetes
 from sklearn.decomposition import KernelPCA
 from sklearn.model_selection import train_test_split
@@ -22,6 +22,20 @@ ort_version = ".".join(ort_version.split(".")[:2])
 
 
 class TestSklearnKernelPCAConverter(unittest.TestCase):
+    @unittest.skipIf(TARGET_OPSET < 13, reason="all needed operators not available")
+    def test_cosine_zero_rows(self):
+        for dtype in [np.float32, np.float64]:
+            with self.subTest(dtype=dtype):
+                train = np.array([[1, 0], [0, 1], [-1, 0], [1, 1]], dtype=dtype)
+                model = KernelPCA(kernel="cosine", n_components=2).fit(train)
+                data = np.array([[0, 0], [np.finfo(dtype).eps, 0], [3, 4]], dtype=dtype)
+                converted = to_onnx(model, data, target_opset=TARGET_OPSET)
+                session = InferenceSession(
+                    converted.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                actual = session.run(None, {session.get_inputs()[0].name: data})[0]
+                np.testing.assert_allclose(actual, model.transform(data), atol=1e-6)
+
     def _fit_model(self, model, dtype=np.float32):
         data = load_diabetes()
         X_train, X_test, *_ = train_test_split(
