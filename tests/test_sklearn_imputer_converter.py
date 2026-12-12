@@ -430,6 +430,65 @@ class TestSklearnImputerConverter(unittest.TestCase):
         self.assertEqual(len(model_onnx.graph.output), 1)
         self._check_outputs_strings(model, model_onnx, data)
 
+    @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
+    def test_simple_imputer_add_indicator(self):
+        X = np.array(
+            [[1, 2, np.nan], [np.nan, 3, 4], [7, 6, 5], [4, 1, np.nan]],
+            dtype=np.float32,
+        )
+        test = np.array([[np.nan, np.nan, 1], [2, 3, np.nan]], dtype=np.float32)
+        for missing_values, x, xt in [
+            (np.nan, X, test),
+            (-1.0, np.nan_to_num(X, nan=-1), np.nan_to_num(test, nan=-1)),
+        ]:
+            with self.subTest(missing_values=missing_values):
+                # Column 1 has no missing value at fit time, so it gets no indicator.
+                model = SimpleImputer(missing_values=missing_values, add_indicator=True)
+                model.fit(x)
+                model_onnx = convert_sklearn(
+                    model,
+                    "simple imputer",
+                    [("input", FloatTensorType([None, x.shape[1]]))],
+                    target_opset=TARGET_OPSET,
+                )
+                sess = InferenceSession(
+                    model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                got = sess.run(None, {"input": xt})[0]
+                assert_almost_equal(model.transform(xt), got)
+
+    @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
+    def test_simple_imputer_add_indicator_numeric_sentinel_needs_opset_11(self):
+        data = np.array([[1, -1], [2, 3]], dtype=np.float32)
+        model = SimpleImputer(missing_values=-1.0, add_indicator=True).fit(data)
+        for opset in (9, 10):
+            with self.subTest(opset=opset), self.assertRaisesRegex(
+                RuntimeError, "require opset 11 or later"
+            ):
+                convert_sklearn(
+                    model,
+                    initial_types=[("input", FloatTensorType([None, 2]))],
+                    target_opset=opset,
+                )
+
+    @unittest.skipIf(SimpleImputer is None, reason="SimpleImputer changed in 0.20")
+    def test_simple_imputer_add_indicator_with_empty_features(self):
+        for first_column in ([1, 2], [np.nan, np.nan]):
+            with self.subTest(first_column=first_column):
+                data = np.array([first_column, [np.nan, np.nan]], dtype=np.float32).T
+                model = SimpleImputer(add_indicator=True).fit(data)
+                graph = convert_sklearn(
+                    model,
+                    initial_types=[("input", FloatTensorType([None, 2]))],
+                    target_opset=TARGET_OPSET,
+                )
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                expected = model.transform(data)
+                self.assertEqual(session.get_outputs()[0].shape[1], expected.shape[1])
+                assert_almost_equal(expected, session.run(None, {"input": data})[0])
+
 
 @unittest.skipIf(IterativeImputer is None, reason="IterativeImputer not available")
 class TestSklearnIterativeImputerConverter(unittest.TestCase):
@@ -459,6 +518,12 @@ class TestSklearnIterativeImputerConverter(unittest.TestCase):
     def test_iterative_imputer_some_missing(self):
         model = IterativeImputer(random_state=0, max_iter=2)
         data = [[1, 2, 3], [np.nan, 3, 5], [7, 6, np.nan], [4, np.nan, 2]]
+        model.fit(data)
+        self._run_test(model, data)
+
+    def test_iterative_imputer_add_indicator(self):
+        model = IterativeImputer(random_state=0, max_iter=2, add_indicator=True)
+        data = [[1, 2, 3], [np.nan, 3, 5], [7, 6, np.nan], [4, 8, 2]]
         model.fit(data)
         self._run_test(model, data)
 
