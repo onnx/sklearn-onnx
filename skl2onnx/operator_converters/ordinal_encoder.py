@@ -6,6 +6,7 @@ import numpy as np
 from ..common._apply_operation import apply_cast, apply_concat, apply_reshape
 from ..common._container import ModelComponentContainer
 from ..common.data_types import (
+    BooleanTensorType,
     DoubleTensorType,
     FloatTensorType,
     Int64TensorType,
@@ -84,6 +85,7 @@ def convert_sklearn_ordinal_encoder(
     )
 
     ordinal_categories = ordinal_op.categories_
+    cast_inputs = {}
 
     for feature_idx, categories in enumerate(ordinal_categories):
         if len(categories) == 0:
@@ -100,6 +102,23 @@ def convert_sklearn_ordinal_encoder(
             default_to_infrequent_mappings = None
 
         current_input = operator.inputs[input_idx]
+        if isinstance(current_input.type, BooleanTensorType):
+            # Neither ArrayFeatureExtractor nor LabelEncoder accepts bool.
+            # Cast the whole input once, before extracting individual columns.
+            if input_idx not in cast_inputs:
+                cast_input = scope.declare_local_variable(
+                    "boolean_as_int64",
+                    Int64TensorType(copy.copy(current_input.type.shape)),
+                )
+                apply_cast(
+                    scope,
+                    current_input.onnx_name,
+                    cast_input.onnx_name,
+                    container,
+                    to=onnx_proto.TensorProto.INT64,
+                )
+                cast_inputs[input_idx] = cast_input
+            current_input = cast_inputs[input_idx]
         if current_input.get_second_dimension() == 1:
             feature_column = current_input
             input_idx += 1
