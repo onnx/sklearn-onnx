@@ -15,6 +15,7 @@ try:
 except ImportError:
     ReferenceEvaluator = None
 from onnxruntime import InferenceSession, __version__ as ort_version
+from onnxruntime.capi.onnxruntime_pybind11_state import Fail as OrtFail
 from sklearn import __version__ as sklearn_version
 from sklearn.preprocessing import OneHotEncoder
 from sklearn.pipeline import make_pipeline, Pipeline
@@ -59,6 +60,99 @@ def skl12():
 
 
 class TestSklearnOneHotEncoderConverter(unittest.TestCase):
+    def test_exported_unknown_numeric_categories(self):
+        import numpy as np
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        train = np.array([[-1.0], [0.0], [1.0]], np.float32)
+        x = np.array([[-1.75], [0.0], [0.5], [5.0]], np.float32)
+        for mode in ("ignore", "infrequent_if_exist"):
+            model = OneHotEncoder(handle_unknown=mode).fit(train)
+            graph = to_onnx(model, train[:1], target_opset=18)
+            result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[
+                0
+            ]
+            np.testing.assert_array_equal(result, model.transform(x).toarray())
+
+    def test_default_policy_rejects_unknown_numeric_category(self):
+        train = numpy.array([[0.0], [1.0]], dtype=numpy.float32)
+        known = train[:1]
+        unknown = numpy.array([[0.5]], dtype=numpy.float32)
+        model = OneHotEncoder().fit(train)
+        for opset in (8, 18):
+            with self.subTest(opset=opset):
+                graph = to_onnx(model, known, target_opset=opset)
+                sess = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                result = sess.run(None, {"X": known})[0]
+                numpy.testing.assert_array_equal(
+                    result, model.transform(known).toarray()
+                )
+                with self.assertRaisesRegex(OrtFail, "(?i)unknown category"):
+                    sess.run(None, {"X": unknown})
+
+    def test_numeric_unknowns_at_older_opsets(self):
+        for dtype in (numpy.float32, numpy.float64):
+            train = numpy.array([[0], [1], [-(2**63)]], dtype=dtype)
+            model = OneHotEncoder(handle_unknown="ignore").fit(train)
+            x = numpy.array(
+                [[1], [0.5], [1e20], [-1e20], [-(2**63)], [2**63]], dtype=dtype
+            )
+            for opset in (7, 8, 18):
+                with self.subTest(dtype=dtype, opset=opset):
+                    graph = to_onnx(model, train[:1], target_opset=opset)
+                    operators = {node.op_type for node in graph.graph.node}
+                    self.assertNotIn("ArgMax", operators)
+                    self.assertNotIn("OneHotEncoder", operators)
+                    sess = InferenceSession(
+                        graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    result = sess.run(None, {"X": x})[0]
+                    numpy.testing.assert_array_equal(
+                        result, model.transform(x).toarray()
+                    )
+
+    @unittest.skipIf(ReferenceEvaluator is None, "requires ONNX reference evaluator")
+    def test_opset6_float_category_broadcast(self):
+        import onnx
+
+        for dtype in (numpy.float32, numpy.float64):
+            train = numpy.array([[1], [2], [3]], dtype=dtype)
+            x = numpy.array([[2], [0.5], [1], [3]], dtype=dtype)
+            model = OneHotEncoder(handle_unknown="ignore").fit(train)
+            graph = to_onnx(model, train[:1], target_opset=6)
+            onnx.checker.check_model(graph, full_check=True)
+            sub = next(node for node in graph.graph.node if node.op_type == "Sub")
+            attrs = {attr.name: attr.i for attr in sub.attribute}
+            self.assertEqual((attrs.get("broadcast"), attrs.get("axis")), (1, 1))
+            result = ReferenceEvaluator(graph).run(None, {"X": x})[0]
+            numpy.testing.assert_array_equal(result, model.transform(x).toarray())
+
+    def test_numeric_unknown_with_infrequent_bucket(self):
+        train = numpy.array([[0, 2], [1, 2], [1, 2]], numpy.float32)
+        x = numpy.array([[0.5, 2.5], [4, 2], [0, 2], [1, 2], [1e20, 2]], numpy.float32)
+        policies = ["ignore", "infrequent_if_exist"]
+        if pv.Version(sklearn_version).release[:2] >= (1, 6):
+            policies.append("warn")
+        for policy in policies:
+            with self.subTest(policy=policy):
+                model = OneHotEncoder(min_frequency=2, handle_unknown=policy).fit(train)
+                graph = convert_sklearn(
+                    model,
+                    initial_types=[
+                        ("A", FloatTensorType([None, 1])),
+                        ("B", FloatTensorType([None, 1])),
+                    ],
+                    target_opset=18,
+                )
+                sess = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                result = sess.run(None, {"A": x[:, :1], "B": x[:, 1:]})[0]
+                numpy.testing.assert_array_equal(result, model.transform(x).toarray())
+
     @unittest.skipIf(
         pv.Version(ort_version) <= pv.Version("0.4.0"), reason="issues with shapes"
     )
