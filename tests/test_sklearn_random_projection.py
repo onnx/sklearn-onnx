@@ -15,6 +15,20 @@ nort = pv.Version(onnxruntime.__version__) < pv.Version("0.5.0")
 
 class TestSklearnRandomProjection(unittest.TestCase):
     @unittest.skipIf(TARGET_OPSET < 9 or nort, reason="MatMul not available")
+    def test_gaussian_random_projection_integer(self):
+        for dtype in (np.int32, np.int64):
+            with self.subTest(dtype=dtype):
+                X = np.array([[1, 2, 0], [3, 0, -2], [0, 4, 5]], dtype=dtype)
+                model = GaussianRandomProjection(n_components=2, random_state=42).fit(X)
+                graph = to_onnx(model, X[:1], target_opset=TARGET_OPSET)
+                session = onnxruntime.InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                result = session.run(None, {session.get_inputs()[0].name: X})[0]
+                self.assertEqual(result.dtype, model.transform(X).dtype)
+                np.testing.assert_allclose(result, model.transform(X))
+
+    @unittest.skipIf(TARGET_OPSET < 9 or nort, reason="MatMul not available")
     def test_gaussian_random_projection_float32(self):
         rng = np.random.RandomState(42)
         pt = GaussianRandomProjection(n_components=4)
