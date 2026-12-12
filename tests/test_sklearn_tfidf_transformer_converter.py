@@ -17,7 +17,7 @@ class TestSklearnTfidfTransformerConverter(unittest.TestCase):
     def test_model_tfidf_transform(self):
         corpus = numpy.array(
             [
-                "This is the first document.",
+                "This is the first first first document.",
                 "This document is the second document.",
                 "And this is the third one.",
                 "Is this the first document?",
@@ -30,10 +30,6 @@ class TestSklearnTfidfTransformerConverter(unittest.TestCase):
         data = numpy.array(data.astype(numpy.float32))
 
         for sublinear_tf in (False, True):
-            if sublinear_tf:
-                # scikit-learn applies a log on a matrix
-                # but only on strictly positive coefficients
-                break
             for norm in (None, "l1", "l2"):
                 for smooth_idf in (False, True):
                     for use_idf in (False, True):
