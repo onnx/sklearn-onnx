@@ -15,7 +15,7 @@ from ..common.data_types import (
     Int64Type,
     copy_type,
 )
-from ..common._topology import Variable
+from ..common._topology import Variable, _call_converter
 from ..common._registration import get_shape_calculator, get_converter
 
 logger = getLogger("skl2onnx")
@@ -647,7 +647,7 @@ class GraphState:
                         "".join(str(i.is_fed) for i in sub_op.inputs),
                         "".join(str(i.is_fed) for i in sub_op.outputs),
                     )
-                    conv(self.scope, sub_op, self.container)
+                    _call_converter(conv, self.scope, sub_op, self.container)
                     logger.debug("[StateConv] %r - end.", sub_op)
                 else:
                     if expected_outputs is not None and len(sub_op.outputs) == len(

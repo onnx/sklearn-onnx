@@ -48,6 +48,15 @@ it is possible to enable logging:
 
 Example :ref:`l-example-logging` illustrates what it looks like.
 
+In a converted model, each node's ``doc_string`` records the registered converter
+alias, such as ``SklearnScaler``, or the name of the custom converter supplied to
+``convert_sklearn``.
+
+::
+
+    for node in model_onnx.graph.node:
+        print(node.name, node.doc_string)
+
 Register a new converter
 ========================
 
