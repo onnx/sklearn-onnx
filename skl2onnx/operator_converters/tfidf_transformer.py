@@ -33,18 +33,23 @@ def convert_sklearn_tfidf_transformer(
     output_name = scope.get_unique_variable_name("tfidftr_output")
 
     if op.sublinear_tf:
-        # code scikit-learn
-        # np.log(X.data, X.data) --> does not apply on null coefficient
-        # X.data += 1
-        plus1 = scope.get_unique_variable_name("plus1")
-        C = operator.inputs[0].type.shape[1]
-        ones = scope.get_unique_variable_name("ones")
-        cst = np.ones((C,), dtype=float_type)
-        container.add_initializer(ones, proto_dtype, [C], cst.flatten())
-        apply_add(scope, [*data, ones], plus1, container, broadcast=1)
-        plus1logged = scope.get_unique_variable_name("plus1logged")
-        apply_log(scope, plus1, plus1logged, container)
-        data = [plus1logged]
+        # sklearn applies 1 + log(tf) only to stored entries. Substitute
+        # one before taking the log so that absent terms never produce -inf.
+        zero = scope.get_unique_variable_name("zero")
+        one = scope.get_unique_variable_name("one")
+        container.add_initializer(zero, proto_dtype, [1], [0])
+        container.add_initializer(one, proto_dtype, [1], [1])
+        present = scope.get_unique_variable_name("present")
+        safe_tf = scope.get_unique_variable_name("safe_tf")
+        logged = scope.get_unique_variable_name("logged")
+        scaled = scope.get_unique_variable_name("scaled")
+        sublinear = scope.get_unique_variable_name("sublinear")
+        container.add_node("Greater", [data[0], zero], present)
+        container.add_node("Where", [present, data[0], one], safe_tf)
+        apply_log(scope, safe_tf, logged, container)
+        apply_add(scope, [logged, one], scaled, container, broadcast=1)
+        container.add_node("Where", [present, scaled, zero], sublinear)
+        data = [sublinear]
 
     if op.use_idf:
         cst = op.idf_.astype(float_type)
