@@ -744,6 +744,28 @@ class TestSklearnCalibratedClassifierCVTemperatureConverters(unittest.TestCase):
                 )
                 self._check_model(model, X_eval)
 
+    @unittest.skipIf(
+        pv.Version(sklearn_version) < pv.Version("1.10"),
+        reason="Probability-first calibration requires scikit-learn >= 1.10.",
+    )
+    def test_sigmoid_float32_multiclass_saturated_probabilities(self):
+        X, y = make_classification(
+            n_samples=200, n_features=8, n_informative=5, n_classes=3, random_state=19
+        )
+        X = X.astype(np.float32)
+        model = CalibratedClassifierCV(
+            LogisticRegression(max_iter=3000, random_state=19),
+            cv=2,
+            method="sigmoid",
+        ).fit(X, y)
+        X_eval = X[:30] * np.float32(1000)
+        base = model.calibrated_classifiers_[0].estimator
+        probabilities = base.predict_proba(X_eval)
+        self.assertEqual(probabilities.dtype, np.float32)
+        self.assertTrue((probabilities == 0).any())
+        self.assertTrue((probabilities == 1).any())
+        self._check_model(model, X_eval)
+
     def test_frozen_existing_calibration_methods(self):
         X_train, X_test, y_train, y_test = self._data(3, dtype=np.float64)
         estimator = LogisticRegression(max_iter=1000).fit(X_train, y_train)
