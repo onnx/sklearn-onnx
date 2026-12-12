@@ -432,6 +432,29 @@ class TestSklearnDecisionTreeModels(unittest.TestCase):
         not _NAN_BEST_SPLITTER,
         reason="scikit-learn < 1.3 does not accept NaN in DecisionTree",
     )
+    def test_decision_tree_multioutput_nan(self):
+        X = np.array([[0], [1], [2], [3], [np.nan], [np.nan]], dtype=np.float32)
+        y = np.array([[0, 1], [0, 1], [1, 0], [1, 0], [0, 1], [0, 1]])
+        model = DecisionTreeClassifier(max_depth=1, random_state=0).fit(X, y)
+        self.assertEqual(model.tree_.missing_go_to_left[0], 1)
+        model_onnx = convert_sklearn(
+            model,
+            initial_types=[("X", FloatTensorType([None, 1]))],
+            target_opset=TARGET_OPSET,
+            options={"zipmap": False},
+        )
+        inputs = np.array([[np.nan], [0], [3]], dtype=np.float32)
+        session = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, probabilities = session.run(None, {"X": inputs})
+        np.testing.assert_array_equal(labels, model.predict(inputs))
+        np.testing.assert_allclose(probabilities, np.stack(model.predict_proba(inputs)))
+
+    @unittest.skipIf(
+        not _NAN_BEST_SPLITTER,
+        reason="scikit-learn < 1.3 does not accept NaN in DecisionTree",
+    )
     def test_decision_tree_classifier_nan(self):
         rng = np.random.RandomState(12345)
         X, y = make_classification(
