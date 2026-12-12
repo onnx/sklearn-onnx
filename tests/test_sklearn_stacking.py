@@ -11,7 +11,7 @@ import pandas
 from onnxruntime import InferenceSession
 import sklearn
 from sklearn import __version__ as sklearn_version
-from sklearn.datasets import load_breast_cancer
+from sklearn.datasets import load_breast_cancer, load_wine
 from sklearn.svm import LinearSVC
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LinearRegression, LogisticRegression
@@ -73,6 +73,34 @@ def model_to_test_cl(passthrough=False):
 
 
 class TestStackingConverter(unittest.TestCase):
+    def test_stacking_classifier_predict_features(self):
+        X, y = load_wine(return_X_y=True)
+        X = X.astype(numpy.float32)
+        y = 10 + 5 * y
+        for passthrough in (False, True):
+            with self.subTest(passthrough=passthrough):
+                model = StackingClassifier(
+                    estimators=[
+                        (
+                            "shallow",
+                            DecisionTreeClassifier(max_depth=2, random_state=0),
+                        ),
+                        ("deep", DecisionTreeClassifier(max_depth=4, random_state=0)),
+                    ],
+                    final_estimator=DecisionTreeClassifier(max_depth=3, random_state=0),
+                    stack_method="predict",
+                    passthrough=passthrough,
+                ).fit(X, y)
+                graph = to_onnx(
+                    model, X[:1], target_opset=TARGET_OPSET, options={"zipmap": False}
+                )
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                labels, probabilities = session.run(None, {"X": X})
+                numpy.testing.assert_array_equal(labels, model.predict(X))
+                numpy.testing.assert_allclose(probabilities, model.predict_proba(X))
+
     def test_binary_stacking_selects_one_feature_per_estimator(self):
         X, y = load_breast_cancer(return_X_y=True)
         X = ((X - X.mean(axis=0)) / X.std(axis=0)).astype(numpy.float32)
