@@ -24,10 +24,11 @@ try:
     from sklearn.ensemble import HistGradientBoostingClassifier
 except ImportError:
     HistGradientBoostingClassifier = None
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC, NuSVC, LinearSVC
@@ -748,23 +749,29 @@ class TestSklearnCalibratedClassifierCVTemperatureConverters(unittest.TestCase):
         pv.Version(sklearn_version) < pv.Version("1.10"),
         reason="Probability-first calibration requires scikit-learn >= 1.10.",
     )
+    @ignore_warnings(category=ConvergenceWarning)
     def test_sigmoid_float32_multiclass_saturated_probabilities(self):
         X, y = make_classification(
             n_samples=200, n_features=8, n_informative=5, n_classes=3, random_state=19
         )
         X = X.astype(np.float32)
-        model = CalibratedClassifierCV(
-            LogisticRegression(max_iter=3000, random_state=19),
-            cv=2,
-            method="sigmoid",
-        ).fit(X, y)
         X_eval = X[:30] * np.float32(1000)
-        base = model.calibrated_classifiers_[0].estimator
-        probabilities = base.predict_proba(X_eval)
-        self.assertEqual(probabilities.dtype, np.float32)
-        self.assertTrue((probabilities == 0).any())
-        self.assertTrue((probabilities == 1).any())
-        self._check_model(model, X_eval)
+        for estimator in (
+            LogisticRegression(max_iter=3000, random_state=19),
+            SGDClassifier(loss="log_loss", random_state=2),
+            MLPClassifier(random_state=3),
+            GaussianNB(),
+        ):
+            with self.subTest(estimator=estimator):
+                model = CalibratedClassifierCV(estimator, cv=2, method="sigmoid").fit(
+                    X, y
+                )
+                base = model.calibrated_classifiers_[0].estimator
+                probabilities = base.predict_proba(X_eval)
+                self.assertEqual(probabilities.dtype, np.float32)
+                self.assertTrue((probabilities == 0).any())
+                self.assertTrue((probabilities == 1).any())
+                self._check_model(model, X_eval)
 
     def test_frozen_existing_calibration_methods(self):
         X_train, X_test, y_train, y_test = self._data(3, dtype=np.float64)

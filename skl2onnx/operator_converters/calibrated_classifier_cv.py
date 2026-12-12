@@ -21,12 +21,18 @@ from ..common._apply_operation import (
 )
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
-from ..common.data_types import DoubleTensorType, Int64TensorType, guess_proto_type
+from ..common.data_types import (
+    DoubleTensorType,
+    Int64TensorType,
+    guess_numpy_type,
+    guess_proto_type,
+)
 from ..common._registration import register_converter
 from .._supported_operators import sklearn_operator_name_map
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
-from sklearn.naive_bayes import MultinomialNB
+from sklearn.linear_model import LogisticRegression, SGDClassifier
+from sklearn.naive_bayes import GaussianNB, MultinomialNB
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 
 try:
@@ -36,6 +42,20 @@ except ImportError:
 
 
 _PROBABILITY_FIRST = Version(sklearn_version) >= Version("1.10")
+
+
+def _sigmoid_logit_type(estimator, input_type):
+    # These estimators can preserve float32 during probability prediction.
+    if isinstance(estimator, (LogisticRegression, SGDClassifier)):
+        parameter_dtype = estimator.coef_.dtype
+    elif isinstance(estimator, GaussianNB):
+        parameter_dtype = estimator.theta_.dtype
+    elif isinstance(estimator, MLPClassifier):
+        parameter_dtype = estimator.coefs_[0].dtype
+    else:
+        return TensorProto.DOUBLE
+    dtype = np.result_type(guess_numpy_type(input_type), parameter_dtype)
+    return TensorProto.FLOAT if dtype == np.float32 else TensorProto.DOUBLE
 
 
 def _clip_probabilities(scope, container, scores, proto_type, epsilon_dtype=None):
@@ -682,13 +702,7 @@ def convert_calibrated_classifier_base_estimator(
         return probabilities_name
 
     if _PROBABILITY_FIRST and model.method == "sigmoid" and not raw_scores:
-        # Use the estimator's probability precision when known. Logistic
-        # regression can produce float32 probabilities, while tree classifiers
-        # compute float64 probabilities even when their ONNX tensors are float.
-        float32_scores = isinstance(base_model, LogisticRegression) and (
-            base_model.coef_.dtype == np.float32
-        )
-        sigmoid_type = TensorProto.FLOAT if float32_scores else TensorProto.DOUBLE
+        sigmoid_type = _sigmoid_logit_type(base_model, operator.inputs[0].type)
         if container.target_opset < 8:
             sigmoid_type = proto_type2
         score_input = df_inp
