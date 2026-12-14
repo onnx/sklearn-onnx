@@ -23,6 +23,7 @@ except ImportError:
     # scikit-learn < 0.22
     from sklearn.utils.testing import ignore_warnings
 from sklearn.linear_model import LinearRegression, LogisticRegression
+from skl2onnx import get_model_alias
 from skl2onnx.common.data_types import FloatTensorType, DoubleTensorType
 from skl2onnx.algebra.onnx_ops import OnnxAdd, OnnxLinearRegressor, OnnxIdentity
 from skl2onnx.algebra.onnx_operator import OnnxSubEstimator
@@ -130,6 +131,9 @@ class TestOnnxOperatorsToOnnx(unittest.TestCase):
                 [("X1", cls_type((None, 5)))],
                 outputs=[("Y", cls_type())],
                 target_opset=opv,
+            )
+            self.assertIn(
+                get_model_alias(model), {node.doc_string for node in onx.graph.node}
             )
             return onx
 

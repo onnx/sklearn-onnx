@@ -142,7 +142,7 @@ class TestGLMRegressorConverter(unittest.TestCase):
             target_opset=TARGET_OPSET,
             black_op={"LinearRegressor"},
         )
-        self.assertNotIn("LinearRegressor", str(model_onnx))
+        self.assertNotIn("LinearRegressor", {n.op_type for n in model_onnx.graph.node})
         dump_data_and_model(
             X, model, model_onnx, basename="SklearnLinearRegressionBlackOp-Dec4"
         )

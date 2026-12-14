@@ -137,7 +137,7 @@ class TestGLMClassifierConverter(unittest.TestCase):
             target_opset=TARGET_OPSET,
             black_op={"LinearClassifier"},
         )
-        self.assertNotIn("LinearClassifier", str(model_onnx))
+        self.assertNotIn("LinearClassifier", {n.op_type for n in model_onnx.graph.node})
         dump_data_and_model(
             X, model, model_onnx, basename="SklearnLogitisticRegressionBinaryBlackList"
         )

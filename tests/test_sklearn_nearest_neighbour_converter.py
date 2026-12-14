@@ -1423,6 +1423,9 @@ class TestNearestNeighbourConverter(unittest.TestCase):
                 [("input", FloatTensorType((None, x_test.shape[1])))],
                 target_opset=opset,
             )
+            for function in model_onnx.functions:
+                for node in function.node:
+                    self.assertEqual(node.doc_string, "SklearnKNNImputer")
 
             try:
                 import torch

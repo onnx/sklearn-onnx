@@ -13,7 +13,13 @@ from .._supported_operators import sklearn_operator_name_map
 
 
 def _fetch_scores(
-    scope, container, model, inputs, raw_scores=False, is_regressor=False
+    scope,
+    container,
+    model,
+    inputs,
+    raw_scores=False,
+    is_regressor=False,
+    use_labels=False,
 ):
     op_type = sklearn_operator_name_map[type(model)]
     this_operator = scope.declare_local_operator(op_type, model)
@@ -21,10 +27,8 @@ def _fetch_scores(
         container.add_options(id(model), {"raw_scores": raw_scores})
     this_operator.inputs.append(inputs)
     if is_regressor:
-        output_proba = scope.declare_local_variable(
-            "sv_variable", inputs.type.__class__()
-        )
-        this_operator.outputs.append(output_proba)
+        output = scope.declare_local_variable("sv_variable", inputs.type.__class__())
+        this_operator.outputs.append(output)
     else:
         label_name = scope.declare_local_variable("sv_label", Int64TensorType())
         this_operator.outputs.append(label_name)
@@ -32,10 +36,15 @@ def _fetch_scores(
             "sv_prob_tensor", inputs.type.__class__()
         )
         this_operator.outputs.append(output_proba)
+        output = label_name if use_labels else output_proba
 
     proto_type = guess_proto_type(inputs.type)
-    new_name = scope.get_unique_variable_name(output_proba.full_name + "_castio")
-    apply_cast(scope, output_proba.full_name, new_name, container, to=proto_type)
+    new_name = scope.get_unique_variable_name(output.full_name + "_castio")
+    apply_cast(scope, output.full_name, new_name, container, to=proto_type)
+    if use_labels:
+        label_column = scope.get_unique_variable_name("stack_label_column")
+        apply_reshape(scope, new_name, label_column, container, desired_shape=(-1, 1))
+        return label_column
     return new_name
 
 
@@ -72,6 +81,7 @@ def _transform(scope, operator, container, model):
             estimator,
             operator.inputs[0],
             raw_scores=method == "decision_function",
+            use_labels=method == "predict",
         )
         if binary and method in ("predict_proba", "decision_function"):
             # sklearn keeps the positive-class probability or one binary margin.
