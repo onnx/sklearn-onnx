@@ -549,12 +549,9 @@ class TestOnnxOperators(unittest.TestCase):
             node._verify_add_to_()
 
     def test_verify_add_to_is_memoized_on_shared_dag_nodes(self):
-        # Builds a chain where every level reuses the SAME previous node as
-        # both of its own inputs. This is the shape a ColumnTransformer or
-        # Pipeline produces when a step (e.g. an imputer or cast) feeds more
-        # than one downstream consumer: a DAG, not a tree. A naive
-        # _verify_add_to_ walk revisits that shared node once per path
-        # reaching it, which doubles at every level.
+        # Chain where each level reuses the same previous node as both inputs --
+        # the DAG shape a shared ColumnTransformer/Pipeline step produces. A
+        # naive walk revisits the shared node once per path, doubling per level.
         n_levels = 20
         node = OnnxIdentity("X", op_version=TARGET_OPSET)
         for i in range(n_levels):
@@ -579,47 +576,36 @@ class TestOnnxOperators(unittest.TestCase):
                 target_opset=TARGET_OPSET,
             )
 
-        # Memoized: each node is verified once; building the graph also
-        # triggers a handful of redundant add_to() calls on already-built
-        # shared nodes, each a cheap no-op short-circuit, so this stays a
-        # small multiple of n_levels. Unmemoized, this chain triggers
-        # 2 ** (n_levels + 1) - 1 calls (2097151 for n_levels=20), so a
-        # generous linear bound still leaves an enormous, unmistakable
-        # margin below any exponential blowup.
+        # Memoized: verified once per node, plus a few cheap no-op re-checks.
+        # Unmemoized, this chain triggers 2 ** (n_levels + 1) - 1 = 2097151
+        # calls, so this bound leaves a huge margin below exponential blowup.
         self.assertLessEqual(call_count, 5 * n_levels + 10)
         self.assertGreater(call_count, n_levels)
 
-        # Once a node has been verified, re-verifying it directly is O(1):
-        # the fix doesn't just make a single walk linear, it makes every
-        # later verification of an already-built node an instant no-op.
+        # Re-verifying an already-verified node is O(1), not just the first walk.
         call_count = 0
         with mock.patch.object(OnnxOperator, "_verify_add_to_", counting_verify):
             node._verify_add_to_()
         self.assertEqual(call_count, 1)
 
     def test_verify_add_to_does_not_memoize_a_node_whose_descendant_fails(self):
-        # Constructs "parent built, child not" directly (bypassing add_to/
-        # to_onnx) to isolate _verify_add_to_'s own bookkeeping. If the
-        # memo were set before recursing into inputs, the parent would get
-        # marked verified even though the walk is about to fail on the
-        # child, and a retry on the same graph (e.g. after fixing the
-        # child) would then wrongly skip re-checking it.
+        # "parent built, child not" (isolating _verify_add_to_'s bookkeeping
+        # from add_to/to_onnx). Memoizing before recursion would mark the
+        # parent verified despite the impending failure, letting a retry
+        # skip re-checking it.
         child = OnnxIdentity("X", op_version=TARGET_OPSET)  # state is None: unbuilt
         parent = OnnxAdd(child, child, op_version=TARGET_OPSET)
         parent.state = object()  # mark only the parent as already built
 
         with self.assertRaises(RuntimeError):
             parent._verify_add_to_()
-        # Must raise again: a prior failed walk must not leave the parent
-        # memoized as verified.
+        # Must raise again -- a failed walk must not memoize the parent.
         with self.assertRaises(RuntimeError):
             parent._verify_add_to_()
 
     def test_clean_attributes_resets_verification_flag(self):
-        # _clean_attributes("state") is to_onnx()'s way of marking a node
-        # unbuilt again so it can be reconverted. _add_to_verified has to be
-        # invalidated in lockstep, or _verify_add_to_ would short-circuit
-        # past the state-is-None check this cleanup exists to re-arm.
+        # Clearing state (to_onnx()'s rebuild path) must also clear the
+        # verified flag, or _verify_add_to_ would short-circuit past it.
         node = OnnxIdentity("X", op_version=TARGET_OPSET)
         node.state = object()
         node._verify_add_to_()

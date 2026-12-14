@@ -786,11 +786,8 @@ class OnnxOperator:
         for i in self.inputs:
             if hasattr(i, "_verify_add_to_"):
                 i._verify_add_to_()
-        # Only memoize once this node and everything below it has actually
-        # passed: setting this before recursing would let a node whose
-        # descendant fails mid-walk stay marked verified, so a retry on the
-        # same graph (e.g. after fixing the broken descendant) would skip
-        # re-checking it and could silently accept a still-invalid graph.
+        # Set only after children pass: marking first would let a node whose
+        # descendant fails survive a retry, skipping re-verification.
         self._add_to_verified = True
 
     @property
@@ -904,10 +901,7 @@ class OnnxOperator:
             if arg in ("state", "output_names_"):
                 setattr(self, arg, None)
                 if arg == "state":
-                    # The node is unbuilt again: any earlier "verified" result
-                    # no longer applies, or _verify_add_to_ would short-circuit
-                    # past the state-is-None check this cleanup is meant to
-                    # re-arm.
+                    # Unbuilt again: drop the stale verified flag too.
                     self._add_to_verified = False
             elif hasattr(self, arg):
                 delattr(self, arg)
