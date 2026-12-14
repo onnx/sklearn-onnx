@@ -12,7 +12,8 @@ def random_projection_shape_calculator(operator):
     op = operator.raw_operator
     n = inputs.get_first_dimension()
     c = op.components_.shape[0]
-    if np.issubdtype(guess_numpy_type(inputs.type), np.integer):
+    dtype = guess_numpy_type(inputs.type)
+    if dtype == np.float64 or np.issubdtype(dtype, np.integer):
         operator.outputs[0].type = DoubleTensorType([n, c])
     else:
         operator.outputs[0].type.shape = [n, c]
