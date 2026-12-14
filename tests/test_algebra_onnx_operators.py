@@ -597,6 +597,43 @@ class TestOnnxOperators(unittest.TestCase):
             node._verify_add_to_()
         self.assertEqual(call_count, 1)
 
+    def test_verify_add_to_does_not_memoize_a_node_whose_descendant_fails(self):
+        # Constructs "parent built, child not" directly (bypassing add_to/
+        # to_onnx) to isolate _verify_add_to_'s own bookkeeping. If the
+        # memo were set before recursing into inputs, the parent would get
+        # marked verified even though the walk is about to fail on the
+        # child, and a retry on the same graph (e.g. after fixing the
+        # child) would then wrongly skip re-checking it.
+        child = OnnxIdentity("X", op_version=TARGET_OPSET)  # state is None: unbuilt
+        parent = OnnxAdd(child, child, op_version=TARGET_OPSET)
+        parent.state = object()  # mark only the parent as already built
+
+        with self.assertRaises(RuntimeError):
+            parent._verify_add_to_()
+        # Must raise again: a prior failed walk must not leave the parent
+        # memoized as verified.
+        with self.assertRaises(RuntimeError):
+            parent._verify_add_to_()
+
+    def test_clean_attributes_resets_verification_flag(self):
+        # _clean_attributes("state") is to_onnx()'s way of marking a node
+        # unbuilt again so it can be reconverted. _add_to_verified has to be
+        # invalidated in lockstep, or _verify_add_to_ would short-circuit
+        # past the state-is-None check this cleanup exists to re-arm.
+        node = OnnxIdentity("X", op_version=TARGET_OPSET)
+        node.state = object()
+        node._verify_add_to_()
+        self.assertTrue(node._add_to_verified)
+
+        node._clean_attributes("state")
+        self.assertIsNone(node.state)
+        self.assertFalse(
+            node._add_to_verified,
+            "clearing state must also invalidate memoized verification",
+        )
+        with self.assertRaises(RuntimeError):
+            node._verify_add_to_()
+
 
 if __name__ == "__main__":
     # import logging
