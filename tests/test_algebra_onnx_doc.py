@@ -1,13 +1,87 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import builtins
 import unittest
 import sys
+from unittest.mock import patch
 import numpy as np
 from numpy.testing import assert_almost_equal
 import onnx
 from skl2onnx.algebra.onnx_ops import dynamic_class_creation
+from skl2onnx.algebra import automation
 from skl2onnx.algebra.automation import get_rst_doc_sklearn
 from test_utils import TARGET_OPSET
+
+
+class TestSklearnDocWithoutJinja(unittest.TestCase):
+    def test_fallback_renders_classes(self):
+        class Example:
+            """Summary.
+            Documentation with <angle> & symbols.
+            """
+
+            operator_name = "Example"
+
+            def _fct_shape_calc():
+                pass
+
+            def _fct_converter():
+                pass
+
+        class NoName:
+            """Summary.
+            Documentation for a registered converter.
+            """
+
+            operator_name = "NoName"
+            _fct_shape_calc = object()
+            _fct_converter = object()
+
+        classes = {"NoName": NoName, "Example": Example}
+        original_import = builtins.__import__
+
+        def import_without_jinja(name, *args, **kwargs):
+            if name == "jinja2":
+                raise ImportError("jinja2 is not installed")
+            return original_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=import_without_jinja):
+            fallback = automation._get_doc_template_sklearn()
+
+        with patch.object(automation, "_template_operator_sklearn", fallback):
+            with patch(
+                "skl2onnx.algebra.sklearn_ops.dynamic_class_creation_sklearn",
+                return_value=classes,
+            ):
+                rst = get_rst_doc_sklearn()
+            with patch(
+                "skl2onnx.algebra.sklearn_ops.dynamic_class_creation_sklearn",
+                return_value={},
+            ):
+                empty_rst = get_rst_doc_sklearn()
+
+        self.assertIn(".. _l-sklops-Example:", rst)
+        self.assertIn("**Example**.", rst)
+        self.assertIn("* Shape calculator: *_fct_shape_calc*", rst)
+        self.assertIn("* Converter: *_fct_converter*", rst)
+        self.assertIn("Documentation with <angle> & symbols.", rst)
+        self.assertIn("* Shape calculator: **", rst)
+        self.assertIn("* Converter: **", rst)
+        self.assertLess(
+            rst.index(".. _l-sklops-Example:"), rst.index(".. _l-sklops-NoName:")
+        )
+        self.assertEqual(empty_rst, "\n")
+
+        try:
+            import jinja2  # noqa: F401
+        except ImportError:
+            return
+        template = automation._get_doc_template_sklearn()
+        with patch.object(automation, "_template_operator_sklearn", template), patch(
+            "skl2onnx.algebra.sklearn_ops.dynamic_class_creation_sklearn",
+            return_value=classes,
+        ):
+            self.assertEqual(rst, get_rst_doc_sklearn())
 
 
 class TestAlgebraOnnxDoc(unittest.TestCase):
