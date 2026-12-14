@@ -9,10 +9,12 @@ from ..common.tree_ensemble import (
     get_default_tree_regressor_attribute_pairs,
 )
 from ..proto import onnx_proto
+from onnx import numpy_helper
 from ..algebra.onnx_ops import (
     OnnxTreeEnsembleRegressor_1,
     OnnxAdd,
     OnnxCast,
+    OnnxCumSum,
     OnnxDiv,
     OnnxIdentity,
     OnnxLess,
@@ -20,6 +22,8 @@ from ..algebra.onnx_ops import (
     OnnxNeg,
     OnnxPow,
     OnnxReduceSumApi11,
+    OnnxSlice,
+    OnnxTreeEnsemble_5,
 )
 
 
@@ -160,6 +164,186 @@ def _min_inlier_depth(denominator, offset):
     return float(np.array([high], dtype=np.int64).view(np.float64)[0])
 
 
+def _split_depth_sum(op, input_name, opv):
+    """
+    Depth sum of every sample with *TreeEnsembleRegressor* (``ai.onnx.ml``
+    opset 1). Returns the depth sum, the leaf values and the number of
+    float32 parts every leaf value is split into.
+    """
+    n_estimators = len(op.estimators_)
+    # TreeEnsembleRegressor-1 only works in float32, too coarse for leaf
+    # values such as depth + c(n) - 1: once rounded, a decision equal to
+    # 0 in scikit-learn becomes slightly negative and the label flips.
+    # Every leaf value is therefore split into a few float32 parts (see
+    # _split_leaf_values), the ensemble sums each part over the trees in
+    # a separate output without any rounding, and the parts are added
+    # in float64.
+    attrs = get_default_tree_regressor_attribute_pairs()
+    attrs["post_transform"] = "NONE"
+    attrs["aggregate_function"] = "SUM"
+    leaves = []
+    leaf_values = []
+    for tree_id, (estimator, features) in enumerate(
+        zip(op.estimators_, op.estimators_features_)
+    ):
+        tree = estimator.tree_
+        first_node = len(attrs["nodes_featureids"])
+        first_leaf = len(attrs["target_nodeids"])
+        add_tree_to_attribute_pairs(
+            attrs, False, tree, tree_id, 1.0, 0, False, True, dtype=np.float32
+        )
+        # Each tree is trained on a subset of the features: map its
+        # feature indices back to the columns of the input.
+        features = np.asarray(features, dtype=np.int64)
+        attrs["nodes_featureids"][first_node:] = [
+            int(features[f]) for f in attrs["nodes_featureids"][first_node:]
+        ]
+        # Value of a leaf: depth of the leaf + average path length of the
+        # training samples in the leaf - 1, as in
+        # IsolationForest._compute_score_samples.
+        values = _node_depths(tree) + _average_path_length(tree.n_node_samples) - 1.0
+        for node_id in attrs["target_nodeids"][first_leaf:]:
+            leaves.append((tree_id, node_id))
+            leaf_values.append(values[node_id])
+        # The leaf weights are added below, once split.
+        for key in ["target_treeids", "target_nodeids", "target_ids"]:
+            del attrs[key][first_leaf:]
+        del attrs["target_weights"][first_leaf:]
+
+    parts = _split_leaf_values(leaf_values, n_estimators)
+    attrs["n_targets"] = parts.shape[0]
+    for target_id, part in enumerate(parts):
+        for (tree_id, node_id), weight in zip(leaves, part):
+            # Every leaf keeps a weight for the first target, even a null
+            # one: a leaf without any weight is not a valid leaf for every
+            # runtime (onnx.reference raises a KeyError).
+            if weight != 0 or target_id == 0:
+                attrs["target_treeids"].append(tree_id)
+                attrs["target_nodeids"].append(node_id)
+                attrs["target_ids"].append(target_id)
+                attrs["target_weights"].append(float(weight))
+
+    # The parts are added in float64, ReduceSum may not add them in the
+    # order scikit-learn adds the trees, so the sum may differ by one ulp,
+    # which only matters for a decision of exactly 0 in scikit-learn.
+    depths = OnnxReduceSumApi11(
+        OnnxCast(
+            OnnxTreeEnsembleRegressor_1(input_name, op_version=1, **attrs),
+            to=onnx_proto.TensorProto.DOUBLE,
+            op_version=opv,
+        ),
+        axes=[1],
+        keepdims=1,
+        op_version=opv,
+    )
+    return depths, leaf_values, parts.shape[0]
+
+
+def _uses_exact_depth_sum(container):
+    """
+    The exact path needs *TreeEnsemble* (``ai.onnx.ml`` opset 5, onnxruntime
+    1.21 or later) and *CumSum* (opset 11). It is only used when the caller
+    explicitly asks for ``ai.onnx.ml`` opset 5 or later, the default stays
+    on ``ai.onnx.ml`` opset 1.
+    """
+    target = container.target_opset_all
+    if not isinstance(target, dict):
+        return False
+    ml = target.get("ai.onnx.ml", None)
+    return ml is not None and ml >= 5 and container.target_opset >= 11
+
+
+def _exact_depth_sum(op, input_name, opv):
+    """
+    Depth sum of every sample computed exactly as scikit-learn does.
+
+    *TreeEnsemble* (``ai.onnx.ml`` opset 5) works in float64 when its input
+    is float64: the thresholds and the leaf values keep their float64 value.
+    The ensemble returns one output per tree, the float64 value of the leaf
+    the sample falls into, and *CumSum* adds the trees in scikit-learn's
+    order, with the same float64 rounding at every step. The comparison
+    ``x <= threshold`` is done on the float32 features converted to float64,
+    as scikit-learn compares its float32 copy of the features with float64
+    thresholds.
+    """
+    n_estimators = len(op.estimators_)
+    featureids, splits, missing, roots = [], [], [], []
+    true_ids, true_leafs, false_ids, false_leafs = [], [], [], []
+    leaf_targets, leaf_weights = [], []
+    for tree_id, (estimator, features) in enumerate(
+        zip(op.estimators_, op.estimators_features_)
+    ):
+        tree = estimator.tree_
+        features = np.asarray(features, dtype=np.int64)
+        values = _node_depths(tree) + _average_path_length(tree.n_node_samples) - 1.0
+        go_left = getattr(tree, "missing_go_to_left", None)
+        is_leaf = tree.children_left == -1
+        internal = np.flatnonzero(~is_leaf)
+        leaves = np.flatnonzero(is_leaf)
+        node_index = {int(n): len(featureids) + k for k, n in enumerate(internal)}
+        leaf_index = {int(n): len(leaf_weights) + k for k, n in enumerate(leaves)}
+        if internal.size == 0:
+            # A tree made of a single leaf is one node whose two branches
+            # reach that leaf.
+            roots.append(len(featureids))
+            featureids.append(0)
+            splits.append(0.0)
+            missing.append(0)
+            true_ids.append(leaf_index[0])
+            true_leafs.append(1)
+            false_ids.append(leaf_index[0])
+            false_leafs.append(1)
+        else:
+            roots.append(node_index[0])
+            for node in internal:
+                # Each tree is trained on a subset of the features: map its
+                # feature indices back to the columns of the input.
+                featureids.append(int(features[tree.feature[node]]))
+                splits.append(float(tree.threshold[node]))
+                missing.append(int(go_left[node]) if go_left is not None else 0)
+                for child, ids, flags in (
+                    (tree.children_left[node], true_ids, true_leafs),
+                    (tree.children_right[node], false_ids, false_leafs),
+                ):
+                    if is_leaf[child]:
+                        ids.append(leaf_index[int(child)])
+                        flags.append(1)
+                    else:
+                        ids.append(node_index[int(child)])
+                        flags.append(0)
+        for node in leaves:
+            leaf_targets.append(tree_id)
+            leaf_weights.append(values[node])
+
+    per_tree = OnnxTreeEnsemble_5(
+        OnnxCast(input_name, to=onnx_proto.TensorProto.DOUBLE, op_version=opv),
+        aggregate_function=1,  # SUM, every output receives a single leaf
+        post_transform=0,  # NONE
+        n_targets=n_estimators,
+        tree_roots=roots,
+        nodes_featureids=featureids,
+        nodes_splits=numpy_helper.from_array(np.array(splits, dtype=np.float64)),
+        # BRANCH_LEQ: the true branch is scikit-learn's left child.
+        nodes_modes=numpy_helper.from_array(np.zeros(len(splits), dtype=np.uint8)),
+        nodes_truenodeids=true_ids,
+        nodes_trueleafs=true_leafs,
+        nodes_falsenodeids=false_ids,
+        nodes_falseleafs=false_leafs,
+        nodes_missing_value_tracks_true=missing,
+        leaf_targetids=leaf_targets,
+        leaf_weights=numpy_helper.from_array(np.array(leaf_weights, dtype=np.float64)),
+        op_version=5,
+    )
+    cumulated = OnnxCumSum(per_tree, np.array(1, dtype=np.int64), op_version=opv)
+    return OnnxSlice(
+        cumulated,
+        np.array([n_estimators - 1], dtype=np.int64),
+        np.array([n_estimators], dtype=np.int64),
+        np.array([1], dtype=np.int64),
+        op_version=opv,
+    )
+
+
 def convert_sklearn_isolation_forest(
     scope,
     operator,
@@ -174,11 +358,16 @@ def convert_sklearn_isolation_forest(
     For every sample, scikit-learn sums over all trees the depth of the
     leaf the sample falls into, adjusted by the average path length of the
     training samples left in that leaf. That value only depends on the
-    leaf, so it is computed here once per leaf in float64 and split into a
-    few float32 parts. A single *TreeEnsembleRegressor* sums every part over
-    the trees without rounding, one output per part, and the parts are then
-    added in float64. The graph node count therefore does not grow with
-    the number of trees.
+    leaf, so it is computed here once per leaf in float64 and stored in a
+    single tree ensemble: the graph node count does not grow with the number
+    of trees.
+
+    By default, a *TreeEnsembleRegressor* (``ai.onnx.ml`` opset 1) sums the
+    leaf values split into float32 parts (see :func:`_split_depth_sum`).
+    Labels may then differ from scikit-learn for a decision within a few
+    ulps of 0. With ``target_opset={"ai.onnx.ml": 5}`` (onnxruntime 1.21 or
+    later), a *TreeEnsemble* computes the depth sum exactly as scikit-learn
+    does (see :func:`_exact_depth_sum`) and the labels are equal.
     """
     op = operator.raw_operator
     outputs = operator.outputs
@@ -257,73 +446,11 @@ def convert_sklearn_isolation_forest(
         # The decision is computed exactly as in scikit-learn.
         outlier = OnnxLess(decision, np.array([0], dtype=np.float64), op_version=opv)
     else:
-        # TreeEnsembleRegressor-1 only works in float32, too coarse for leaf
-        # values such as depth + c(n) - 1: once rounded, a decision equal to
-        # 0 in scikit-learn becomes slightly negative and the label flips.
-        # Every leaf value is therefore split into a few float32 parts (see
-        # _split_leaf_values), the ensemble sums each part over the trees in
-        # a separate output without any rounding, and the parts are added
-        # in float64.
-        attrs = get_default_tree_regressor_attribute_pairs()
-        attrs["post_transform"] = "NONE"
-        attrs["aggregate_function"] = "SUM"
-        leaves = []
-        leaf_values = []
-        for tree_id, (estimator, features) in enumerate(
-            zip(op.estimators_, op.estimators_features_)
-        ):
-            tree = estimator.tree_
-            first_node = len(attrs["nodes_featureids"])
-            first_leaf = len(attrs["target_nodeids"])
-            add_tree_to_attribute_pairs(
-                attrs, False, tree, tree_id, 1.0, 0, False, True, dtype=np.float32
-            )
-            # Each tree is trained on a subset of the features: map its
-            # feature indices back to the columns of the input.
-            features = np.asarray(features, dtype=np.int64)
-            attrs["nodes_featureids"][first_node:] = [
-                int(features[f]) for f in attrs["nodes_featureids"][first_node:]
-            ]
-            # Value of a leaf: depth of the leaf + average path length of the
-            # training samples in the leaf - 1, as in
-            # IsolationForest._compute_score_samples.
-            values = (
-                _node_depths(tree) + _average_path_length(tree.n_node_samples) - 1.0
-            )
-            for node_id in attrs["target_nodeids"][first_leaf:]:
-                leaves.append((tree_id, node_id))
-                leaf_values.append(values[node_id])
-            # The leaf weights are added below, once split.
-            for key in ["target_treeids", "target_nodeids", "target_ids"]:
-                del attrs[key][first_leaf:]
-            del attrs["target_weights"][first_leaf:]
-
-        parts = _split_leaf_values(leaf_values, n_estimators)
-        attrs["n_targets"] = parts.shape[0]
-        for target_id, part in enumerate(parts):
-            for (tree_id, node_id), weight in zip(leaves, part):
-                # Every leaf keeps a weight for the first target, even a null
-                # one: a leaf without any weight is not a valid leaf for every
-                # runtime (onnx.reference raises a KeyError).
-                if weight != 0 or target_id == 0:
-                    attrs["target_treeids"].append(tree_id)
-                    attrs["target_nodeids"].append(node_id)
-                    attrs["target_ids"].append(target_id)
-                    attrs["target_weights"].append(float(weight))
-
-        # The parts are added in float64, ReduceSum may not add them in the
-        # order scikit-learn adds the trees, so the sum may differ by one ulp,
-        # which only matters for a decision of exactly 0 in scikit-learn.
-        depths = OnnxReduceSumApi11(
-            OnnxCast(
-                OnnxTreeEnsembleRegressor_1(input_name, op_version=1, **attrs),
-                to=onnx_proto.TensorProto.DOUBLE,
-                op_version=opv,
-            ),
-            axes=[1],
-            keepdims=1,
-            op_version=opv,
-        )
+        exact = _uses_exact_depth_sum(container)
+        if exact:
+            depths = _exact_depth_sum(op, input_name, opv)
+        else:
+            depths, leaf_values, n_parts = _split_depth_sum(op, input_name, opv)
         norm_depth = OnnxDiv(
             depths, np.array([n_estimators * norm], dtype=np.float64), op_version=opv
         )
@@ -341,8 +468,10 @@ def convert_sklearn_isolation_forest(
         )
         # The label compares the depth sum with the smallest depth sum
         # scikit-learn labels as an inlier, so it does not depend on the
-        # rounding of Pow. When every partial sum of leaf values is exact in
-        # float64 (always the case with one tree), the depth sum is exactly
+        # rounding of Pow. The exact path computes the depth sum as
+        # scikit-learn does, so the labels are equal. On the default path,
+        # when every partial sum of leaf values is exact in float64 (always
+        # the case with one tree), the depth sum is exactly
         # the one scikit-learn computes, and the labels are equal. Otherwise
         # scikit-learn adds the leaf values tree after tree in float64 while
         # the split parts give the depth sum up to one rounding per part:
@@ -354,13 +483,12 @@ def convert_sklearn_isolation_forest(
         # score and decision outputs are not modified.
         min_depth = _min_inlier_depth(n_estimators * norm, op.offset_)
         if (
-            n_estimators > 1
+            not exact
+            and n_estimators > 1
             and np.isfinite(min_depth)
             and not _sums_are_exact(leaf_values, n_estimators)
         ):
-            min_depth -= (
-                np.finfo(np.float64).eps * (n_estimators + parts.shape[0]) * min_depth
-            )
+            min_depth -= np.finfo(np.float64).eps * (n_estimators + n_parts) * min_depth
         outlier = OnnxLess(
             depths, np.array([min_depth], dtype=np.float64), op_version=opv
         )

@@ -77,7 +77,7 @@ try:
 except (ImportError, KeyError):
     OPSET_TO_IR_VERSION = _default_OPSET_TO_IR_VERSION()
 
-OPSET_ML_TO_OPSET = {1: 11, 2: 15, 3: 18}
+OPSET_ML_TO_OPSET = {1: 11, 2: 15, 3: 18, 4: 20, 5: 21}
 
 logger = getLogger("skl2onnx")
 
@@ -91,6 +91,11 @@ def get_default_opset_for_domain(domain):
     if domain == "":
         return main_opset
     if domain == "ai.onnx.ml":
+        if main_opset >= 21:
+            # Converters pin the versions of the operators they use. Only
+            # IsolationForest uses ai.onnx.ml opset 5 (TreeEnsemble), and only
+            # when it is explicitly requested through target_opset.
+            return 5
         if main_opset >= 18:
             return 3
         if main_opset >= 6:

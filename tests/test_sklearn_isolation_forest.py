@@ -10,7 +10,7 @@ import packaging.version as pv
 import numpy as np
 import onnx
 from numpy.testing import assert_almost_equal
-from onnxruntime import InferenceSession
+from onnxruntime import InferenceSession, __version__ as ort_version
 from sklearn import __version__ as sklv
 
 try:
@@ -27,6 +27,13 @@ except ImportError:
 
 
 sklv2 = ".".join(sklv.split(".")[:2])
+
+# TreeEnsemble (ai.onnx.ml opset 5) needs onnx 1.16 and onnxruntime 1.21.
+EXACT_AVAILABLE = (
+    pv.Version(onnx.__version__) >= pv.Version("1.16")
+    and pv.Version(ort_version.split("+")[0]) >= pv.Version("1.21")
+    and TARGET_OPSET >= 21
+)
 
 
 class TestSklearnIsolationForest(unittest.TestCase):
@@ -423,6 +430,93 @@ class TestSklearnIsolationForest(unittest.TestCase):
         )
         self.assertIsNotNone(model_onnx)
         dump_data_and_model(data, model, model_onnx, basename="IsolationForestRnd")
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    def test_isolation_forest_default_ml_opset(self):
+        # The exact path is only used when ai.onnx.ml opset 5 is requested,
+        # so the default model still runs on onnxruntime < 1.21.
+        train, _ = self._outlier_data()
+        model = IsolationForest(n_estimators=5, random_state=0).fit(train)
+        for target_opset in [TARGET_OPSET, {"": TARGET_OPSET}]:
+            model_onnx = to_onnx(model, train[:1], target_opset=target_opset)
+            ml_ops = {n.op_type for n in model_onnx.graph.node if n.domain}
+            self.assertEqual(ml_ops, {"TreeEnsembleRegressor"})
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    @unittest.skipIf(not EXACT_AVAILABLE, reason="TreeEnsemble not available")
+    def test_isolation_forest_exact(self):
+        train, test = self._outlier_data()
+        cases = {
+            "many trees": (IsolationForest(n_estimators=100, random_state=0), train),
+            "max_features": (
+                IsolationForest(n_estimators=20, max_features=0.5, random_state=0),
+                train,
+            ),
+            "double": (
+                IsolationForest(n_estimators=20, random_state=0),
+                train.astype(np.float64),
+            ),
+            "contamination": (
+                IsolationForest(n_estimators=20, contamination=0.1, random_state=0),
+                train,
+            ),
+        }
+        for name, (model, data) in cases.items():
+            with self.subTest(case=name):
+                model.fit(data)
+                model_onnx = to_onnx(
+                    model,
+                    data[:1],
+                    options={"score_samples": True},
+                    target_opset={"": TARGET_OPSET, "ai.onnx.ml": 5},
+                )
+                ml_ops = {n.op_type for n in model_onnx.graph.node if n.domain}
+                self.assertEqual(ml_ops, {"TreeEnsemble"})
+                self._check_outputs(model, model_onnx, test.astype(data.dtype))
+                self._check_outputs(model, model_onnx, data)
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    @unittest.skipIf(not EXACT_AVAILABLE, reason="TreeEnsemble not available")
+    def test_isolation_forest_exact_negative_decision_near_zero(self):
+        # With three trees whose sums are not exact in float64, the smallest
+        # sample has a decision of about -1e-16. The default path labels it
+        # an inlier because of its tolerance, the exact path adds the trees
+        # as scikit-learn does and labels it an outlier.
+        train = np.array([[0.4], [-0.3], [2.4], [-0.3], [0.1], [1.6]], dtype=np.float32)
+        model = IsolationForest(
+            n_estimators=3, contamination=1e-15, random_state=5
+        ).fit(train)
+        decision = model.decision_function(train)
+        self.assertTrue(np.any((decision < 0) & (decision > -1e-15)))
+        model_onnx = to_onnx(
+            model,
+            train[:1],
+            options={"score_samples": True},
+            target_opset={"": TARGET_OPSET, "ai.onnx.ml": 5},
+        )
+        self._check_outputs(model, model_onnx, train)
+        self._check_reference_outputs(model, model_onnx, train)
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    @unittest.skipIf(not EXACT_AVAILABLE, reason="TreeEnsemble not available")
+    def test_isolation_forest_exact_single_leaf_trees(self):
+        # Warm start keeps a tree made of a single leaf, a TreeEnsemble node
+        # whose two branches reach the same leaf.
+        train = np.array([[0.0], [1.0]], dtype=np.float32)
+        test = np.array([[0.0], [1.0], [0.5], [10.0]], dtype=np.float32)
+        model = IsolationForest(
+            n_estimators=1, max_samples=1, warm_start=True, random_state=0
+        ).fit(train)
+        model.set_params(n_estimators=2, max_samples=2).fit(train)
+        self.assertEqual(model.estimators_[0].tree_.node_count, 1)
+        model_onnx = to_onnx(
+            model,
+            train,
+            options={"score_samples": True},
+            target_opset={"": TARGET_OPSET, "ai.onnx.ml": 5},
+        )
+        self._check_outputs(model, model_onnx, test)
+        self._check_reference_outputs(model, model_onnx, test)
 
 
 if __name__ == "__main__":
