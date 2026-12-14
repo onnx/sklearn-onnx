@@ -4,6 +4,9 @@
 
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
+* Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
+  (or a numpy scalar) instead of raising "Unsupported proposed value"
+  [#1332](https://github.com/onnx/sklearn-onnx/pull/1332).
 
 ## 1.21.0
 
