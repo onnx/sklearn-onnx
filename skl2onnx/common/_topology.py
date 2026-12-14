@@ -128,26 +128,23 @@ class Variable:
             raise TypeError(
                 "Unexpected type for variable raw_name=%r, type=%r." % (raw_name, type)
             )
-        if not isinstance(onnx_name, str) or "(" in onnx_name:
-            if onnx_name.startswith("u(") and onnx_name[-1] == ")":
-                onnx_name0 = onnx_name
-                if scope is None:
-                    onnx_name = "UU%03dUU" % Variable._UNIQUE_NUMBER_
-                    Variable._UNIQUE_NUMBER_ += 1
-                else:
-                    onnx_name = scope.get_unique_variable_name("U")
-                logger.debug(
-                    "[Var] rename raw_name=%r, onnx_name=%r into %r",
-                    raw_name,
-                    onnx_name0,
-                    onnx_name,
-                )
+        if not isinstance(onnx_name, str):
+            raise TypeError(f"onnx_name must be a string not {onnx_name!r}.")
+        # "u(...)" is a placeholder asking for a generated name. Any other name,
+        # brackets included (e.g. the feature "sepal length (cm)"), is kept as is.
+        if onnx_name.startswith("u(") and onnx_name[-1] == ")":
+            onnx_name0 = onnx_name
+            if scope is None:
+                onnx_name = "UU%03dUU" % Variable._UNIQUE_NUMBER_
+                Variable._UNIQUE_NUMBER_ += 1
             else:
-                exc_type = ValueError if isinstance(onnx_name, str) else TypeError
-                raise exc_type(
-                    f"onnx_name must be a string not {onnx_name!r} "
-                    f"and should avoid brackets."
-                )
+                onnx_name = scope.get_unique_variable_name("U")
+            logger.debug(
+                "[Var] rename raw_name=%r, onnx_name=%r into %r",
+                raw_name,
+                onnx_name0,
+                onnx_name,
+            )
 
         if type is not None:
             shape = type.shape

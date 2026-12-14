@@ -270,6 +270,24 @@ class TestVariableNames(unittest.TestCase):
         input_names = [inp.name for inp in sess.get_inputs()]
         self.assertIn("feat.1", input_names)
 
+    def test_input_name_with_brackets_preserved(self):
+        """Feature names such as "sepal length (cm)" (scikit-learn's iris) must convert."""
+        scaler = StandardScaler()
+        X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float32)
+        scaler.fit(X)
+        name = "sepal length (cm) | width (cm)"
+        model_onnx = convert_sklearn(
+            scaler,
+            initial_types=[(name, FloatTensorType([None, 2]))],
+            target_opset=TARGET_OPSET,
+        )
+        sess = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        self.assertEqual(sess.get_inputs()[0].name, name)
+        got = sess.run(None, {name: X})[0]
+        assert_almost_equal(scaler.transform(X), got, decimal=5)
+
 
 if __name__ == "__main__":
     unittest.main()
