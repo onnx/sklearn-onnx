@@ -129,7 +129,8 @@ class TestSklearnTfidfVectorizerPipeline(unittest.TestCase):
                 model_pipeline.predict(X_train.ravel()),
                 model_pipeline.predict_proba(X_train.ravel()),
             ]
-        elif kind == "reg":
+        else:
+            # kind == "reg"; any other value was rejected above.
             exp = [model_pipeline.predict(X_train.ravel()).reshape((-1, 1))]
 
         sess = InferenceSession(

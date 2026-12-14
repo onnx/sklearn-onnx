@@ -501,6 +501,8 @@ def convert_sklearn_naive_bayes(
 
     container.add_initializer(classes_name, class_type, classes.shape, classes)
 
+    # Only the Bernoulli, Multinomial and Complement branches below use these.
+    class_log_prior_name = feature_log_prob_name = None
     if operator.type not in ("SklearnCategoricalNB", "SklearnGaussianNB"):
         class_log_prior_name = scope.get_unique_variable_name("class_log_prior")
         feature_log_prob_name = scope.get_unique_variable_name("feature_log_prob")
