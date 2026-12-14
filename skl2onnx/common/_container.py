@@ -276,6 +276,7 @@ class ModelComponentContainer(_WhiteBlackContainer):
         # All registered models.
         self.registered_models = registered_models
         self.local_functions = {}
+        self._function_converter = None
 
     @property
     def main_opset(self):

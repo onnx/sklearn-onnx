@@ -28,6 +28,7 @@ def _forward_pass(scope, container, model, activations, proto_dtype):
         "logistic": "Sigmoid",
         "relu": "Relu",
         "softmax": "Softmax",
+        "exp": "Exp",
     }
 
     out_activation_result_name = scope.get_unique_variable_name(

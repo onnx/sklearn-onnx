@@ -4,6 +4,7 @@
 import numpy as np
 
 from ..proto import onnx_proto
+from ..common.data_types import DoubleTensorType, FloatTensorType
 from ..common._apply_operation import (
     apply_cast,
     apply_concat,
@@ -29,9 +30,14 @@ def convert_sklearn_k_bins_discretiser(
             "https://github.com/onnx/sklearn-onnx/issues."
         )
 
+    output_type = (
+        onnx_proto.TensorProto.DOUBLE
+        if isinstance(operator.outputs[0].type, DoubleTensorType)
+        else onnx_proto.TensorProto.FLOAT
+    )
     ranges = list(
         map(
-            lambda e: e[1:-1] if len(e) > 2 else [np.finfo(np.float32).max],
+            lambda e: e[1:-1] if len(e) > 2 else [np.inf],
             op.bin_edges_,
         )
     )
@@ -55,7 +61,7 @@ def convert_sklearn_k_bins_discretiser(
             column_index_name, onnx_proto.TensorProto.INT64, [], [i]
         )
         container.add_initializer(
-            range_column_name, onnx_proto.TensorProto.FLOAT, [len(item)], item
+            range_column_name, onnx_proto.TensorProto.DOUBLE, [len(item)], item
         )
 
         container.add_node(
@@ -65,12 +71,20 @@ def convert_sklearn_k_bins_discretiser(
             name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
             op_domain="ai.onnx.ml",
         )
+        if op.dtype == np.float32 and not isinstance(
+            operator.inputs[0].type, FloatTensorType
+        ):
+            rounded = scope.get_unique_variable_name("rounded_column")
+            apply_cast(
+                scope, column_name, rounded, container, to=onnx_proto.TensorProto.FLOAT
+            )
+            column_name = rounded
         apply_cast(
             scope,
             column_name,
             cast_column_name,
             container,
-            to=onnx_proto.TensorProto.FLOAT,
+            to=onnx_proto.TensorProto.DOUBLE,
         )
         container.add_node(
             "Less",
@@ -83,7 +97,7 @@ def convert_sklearn_k_bins_discretiser(
             less_result_name,
             cast_result_name,
             container,
-            to=onnx_proto.TensorProto.FLOAT,
+            to=onnx_proto.TensorProto.DOUBLE,
         )
 
         if last_column_name is None:
@@ -92,10 +106,10 @@ def convert_sklearn_k_bins_discretiser(
             one_float = scope.get_unique_variable_name("one_float")
             zero_column = scope.get_unique_variable_name("zero_column")
             container.add_initializer(
-                one_float, onnx_proto.TensorProto.FLOAT, [1], np.ones(1)
+                one_float, onnx_proto.TensorProto.DOUBLE, [1], np.ones(1)
             )
             container.add_initializer(
-                zero_float, onnx_proto.TensorProto.FLOAT, [1], np.zeros(1)
+                zero_float, onnx_proto.TensorProto.DOUBLE, [1], np.zeros(1)
             )
             apply_mul(
                 scope,
@@ -119,6 +133,18 @@ def convert_sklearn_k_bins_discretiser(
             container,
             axis=1,
         )
+        if container.target_opset < 11:
+            # Older ORT ArgMax kernels accept float masks. Bin-edge comparisons
+            # have already taken place in double precision.
+            float_mask = scope.get_unique_variable_name("float_mask")
+            apply_cast(
+                scope,
+                concatenated_array_name,
+                float_mask,
+                container,
+                to=onnx_proto.TensorProto.FLOAT,
+            )
+            concatenated_array_name = float_mask
         container.add_node(
             "ArgMax",
             concatenated_array_name,
@@ -137,20 +163,29 @@ def convert_sklearn_k_bins_discretiser(
                 cats_int64s=list(range(op.n_bins_[i])),
                 op_domain="ai.onnx.ml",
             )
+            matrix = (
+                scope.get_unique_variable_name("onehot_matrix")
+                if output_type == onnx_proto.TensorProto.DOUBLE
+                else digitised_output_name[i]
+            )
             apply_reshape(
                 scope,
                 onehot_result_name,
-                digitised_output_name[i],
+                matrix,
                 container,
                 desired_shape=(-1, op.n_bins_[i]),
             )
+            if output_type == onnx_proto.TensorProto.DOUBLE:
+                apply_cast(
+                    scope, matrix, digitised_output_name[i], container, to=output_type
+                )
         else:
             apply_cast(
                 scope,
                 argmax_output_name,
                 digitised_output_name[i],
                 container,
-                to=onnx_proto.TensorProto.FLOAT,
+                to=output_type,
             )
     apply_concat(
         scope, digitised_output_name, operator.outputs[0].full_name, container, axis=1

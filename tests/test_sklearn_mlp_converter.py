@@ -8,6 +8,7 @@ import packaging.version as pv
 import unittest
 import numpy as np
 from numpy.testing import assert_almost_equal
+from sklearn import __version__ as sklearn_version
 from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.model_selection import train_test_split
 from sklearn.datasets import make_multilabel_classification
@@ -43,6 +44,28 @@ ort_version = ".".join(ort_version.split(".")[:2])
 
 
 class TestSklearnMLPConverters(unittest.TestCase):
+    @unittest.skipIf(
+        pv.Version(sklearn_version) < pv.Version("1.7"),
+        reason="Poisson loss was added to MLPRegressor in scikit-learn 1.7",
+    )
+    def test_model_mlp_regressor_poisson(self):
+        X = np.linspace(-1, 1, 20, dtype=np.float32).reshape(-1, 1)
+        y = np.exp(X[:, 0])
+        model = MLPRegressor(
+            loss="poisson", solver="lbfgs", hidden_layer_sizes=(4,), random_state=0
+        ).fit(X, y)
+        query = np.array([[-0.75], [0], [0.75]], dtype=np.float32)
+        model_onnx = convert_sklearn(
+            model,
+            initial_types=[("X", FloatTensorType([None, 1]))],
+            target_opset=TARGET_OPSET,
+        )
+        session = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        actual = session.run(None, {"X": query})[0].ravel()
+        np.testing.assert_allclose(actual, model.predict(query), rtol=1e-5)
+
     @ignore_warnings(category=(ConvergenceWarning, FutureWarning))
     def test_model_mlp_classifier_binary(self):
         model, X_test = fit_classification_model(MLPClassifier(random_state=42), 2)

@@ -67,6 +67,7 @@ class TestOnnxOperators(unittest.TestCase):
                 op_version=TARGET_OPSET,
             )
             op.add_to(scope, container)
+            container.nodes[-1].doc_string = "Subtract the fitted mean."
             text = str(container)
             if 'name:"Su_Sub"' not in text:
                 raise AssertionError("Unnamed operator: '{}'".format(text))
@@ -94,6 +95,10 @@ class TestOnnxOperators(unittest.TestCase):
             custom_shape_calculators={CustomOpTransformer: shape},
             custom_conversion_functions={CustomOpTransformer: conv},
             target_opset=TARGET_OPSET,
+        )
+        self.assertEqual(
+            model_onnx.graph.node[0].doc_string,
+            f"Subtract the fitted mean.\n{conv.__qualname__}",
         )
 
         sess = InferenceSession(

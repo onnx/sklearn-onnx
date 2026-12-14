@@ -490,6 +490,7 @@ class TestOnnxOperatorsScan(unittest.TestCase):
         except RuntimeError as e:
             if "CDist is not a registered" in str(e):
                 return
+            raise
         res = sess.run(None, {"input": x})
         exp = scipy_cdist(x * 2, x2, metric="sqeuclidean")
         assert_almost_equal(exp, res[0], decimal=5)

@@ -124,7 +124,7 @@ def convert_sklearn_imputer(
 
         if isinstance(op.missing_values, str) and op.missing_values == "NaN":
             attrs["replaced_value_float"] = np.NaN
-        elif isinstance(op.missing_values, float):
+        elif isinstance(op.missing_values, (int, float, np.integer, np.floating)):
             if use_int:
                 ar = np.array([op.missing_values]).astype(np.int64)
                 attrs["replaced_value_int64"] = ar[0]

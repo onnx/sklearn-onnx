@@ -137,7 +137,7 @@ class TestGLMClassifierConverter(unittest.TestCase):
             target_opset=TARGET_OPSET,
             black_op={"LinearClassifier"},
         )
-        self.assertNotIn("LinearClassifier", str(model_onnx))
+        self.assertNotIn("LinearClassifier", {n.op_type for n in model_onnx.graph.node})
         dump_data_and_model(
             X, model, model_onnx, basename="SklearnLogitisticRegressionBinaryBlackList"
         )
@@ -205,6 +205,34 @@ class TestGLMClassifierConverter(unittest.TestCase):
         dump_data_and_model(
             X, model, model_onnx, basename="SklearnLogitisticRegressionBool"
         )
+
+    def test_linear_discriminant_analysis_probabilities(self):
+        rng = np.random.default_rng(7)
+        train = rng.standard_normal((1000, 4))
+        query = rng.standard_normal((30, train.shape[1]))
+        for n_classes in (2, 3):
+            y = rng.integers(0, n_classes, size=len(train))
+            model = LinearDiscriminantAnalysis().fit(train, y)
+            for dtype, input_type in (
+                (np.float32, FloatTensorType),
+                (np.float64, DoubleTensorType),
+            ):
+                with self.subTest(n_classes=n_classes, dtype=dtype):
+                    inputs = query.astype(dtype)
+                    graph = convert_sklearn(
+                        model,
+                        initial_types=[("X", input_type([None, train.shape[1]]))],
+                        options={"zipmap": False},
+                        target_opset=TARGET_OPSET,
+                    )
+                    session = InferenceSession(
+                        graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    labels, probabilities = session.run(None, {"X": inputs})
+                    np.testing.assert_array_equal(labels.ravel(), model.predict(inputs))
+                    np.testing.assert_allclose(
+                        probabilities, model.predict_proba(inputs), rtol=1e-5
+                    )
 
     @ignore_warnings(category=(DeprecationWarning, ConvergenceWarning))
     def test_model_logistic_linear_discriminant_analysis(self):

@@ -20,7 +20,7 @@ from ..common._topology import (
 )
 from ..common._container import ModelComponentContainer
 from ..common import utils
-from ..common.data_types import guess_proto_type, _guess_numpy_type
+from ..common.data_types import copy_type, guess_proto_type, _guess_numpy_type
 from ..common._registration import _converter_pool, _shape_calculator_pool
 from .._supported_operators import sklearn_operator_name_map
 from ..proto import get_latest_tested_opset_version, onnx_proto
@@ -1004,23 +1004,39 @@ class OnnxOperator:
 
         extra_outputs = []
         if other_outputs is not None:
-            extra_outputs.extend(other_outputs)
+            extra_outputs.extend((out, None) for out in other_outputs)
         if self.global_context is not None:
             for name, var in self.global_context.items():
-                if var.output_names is None:
-                    # The variable name is likely to be different.
-                    from .onnx_ops import OnnxIdentity
-
-                    var2 = OnnxIdentity(
-                        var, op_version=var.op_version, output_names=[name]
-                    )
-                else:
-                    var2 = var
-                extra_outputs.append(var2)
-        for out in extra_outputs:
+                # An unnamed variable gets another name: an Identity node
+                # exposes it under the name the subgraphs use.
+                alias = name if var.output_names is None else None
+                extra_outputs.append((var, alias))
+        for out, alias in extra_outputs:
             if not hasattr(out, "add_to"):
                 raise RuntimeError("Extra outputs must have method 'add_to'.")
             out.add_to(scope, container, run_converters=True)
+            if alias is not None:
+                # Register the alias before the next context entry is
+                # converted so that it can consume this typed output and
+                # cannot generate the same name for another variable.
+                output = out.get_output(0)
+                output_type = output.type if isinstance(output, Variable) else output[1]
+                missing_type = output_type is None or isinstance(output_type, str)
+                output_type = None if missing_type else copy_type(output_type)
+                alias_variable = scope.declare_local_variable(
+                    alias,
+                    type=output_type,
+                    missing_type=missing_type,
+                    rename=False,
+                )
+                alias_variable.init_status(is_fed=True)
+                container.add_node(
+                    "Identity",
+                    out.get_output_name(0),
+                    alias_variable.onnx_name,
+                    name=scope.get_unique_operator_name("Identity"),
+                    op_version=out.op_version,
+                )
         logger.debug(
             "[Ops.to_onnx] %s id=%d extra_outputs=%r",
             self.__class__.__name__,

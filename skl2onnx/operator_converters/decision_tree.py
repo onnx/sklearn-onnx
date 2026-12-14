@@ -24,6 +24,7 @@ from ..common.tree_ensemble import (
     add_tree_to_attribute_pairs,
     get_default_tree_classifier_attribute_pairs,
     get_default_tree_regressor_attribute_pairs,
+    sklearn_threshold,
 )
 from ..common.utils_classifier import get_label_classes
 from ..proto import onnx_proto
@@ -51,6 +52,7 @@ def populate_tree_attributes(model, name, dtype):
     attrs["class_weights"] = []
     attrs["classlabels_int64s"] = list(range(model.tree_.node_count))
 
+    missing_go_to_left = getattr(model.tree_, "missing_go_to_left", None)
     for i in range(model.tree_.node_count):
         node_id = i
         if model.tree_.children_left[i] > i and model.tree_.children_right[i] > i:
@@ -59,16 +61,22 @@ def populate_tree_attributes(model, name, dtype):
             left = model.tree_.children_left[i]
             right = model.tree_.children_right[i]
             mode = "BRANCH_LEQ"
+            if dtype == np.float32:
+                thresh = sklearn_threshold(thresh, dtype, mode)
+            missing = (
+                int(missing_go_to_left[i]) if missing_go_to_left is not None else 0
+            )
         else:
             feat, thresh, left, right = 0, 0.0, 0, 0
             mode = "LEAF"
+            missing = 0
         attrs["nodes_nodeids"].append(node_id)
         attrs["nodes_treeids"].append(0)
         attrs["nodes_featureids"].append(feat)
         attrs["nodes_modes"].append(mode)
         attrs["nodes_truenodeids"].append(left)
         attrs["nodes_falsenodeids"].append(right)
-        attrs["nodes_missing_value_tracks_true"].append(0)  # cannot use boolean in onnx
+        attrs["nodes_missing_value_tracks_true"].append(missing)
         attrs["nodes_hitrates"].append(1.0)
         attrs["nodes_values"].append(thresh)
         if mode == "LEAF":
@@ -92,11 +100,13 @@ def predict(
     values_name = scope.get_unique_variable_name("values")
     out_values_name = scope.get_unique_variable_name("out_indices")
     transposed_result_name = scope.get_unique_variable_name("transposed_result")
-    proba_output_name = scope.get_unique_variable_name("proba_output")
-    cast_result_name = scope.get_unique_variable_name("cast_result")
     reshaped_indices_name = scope.get_unique_variable_name("reshaped_indices")
     sum_output_name = scope.get_unique_variable_name("sum_proba")
     value = model.tree_.value.transpose(1, 2, 0)
+    if not is_ensemble:
+        # Older scikit-learn versions store weighted counts in tree_.value.
+        totals = value.sum(axis=1, keepdims=True)
+        value = np.divide(value, totals, out=np.zeros_like(value), where=totals != 0)
 
     proto_dtype = guess_proto_type(operator.inputs[0].type)
     if proto_dtype != onnx_proto.TensorProto.DOUBLE:
@@ -170,11 +180,11 @@ def predict(
         op_domain="ai.onnx.ml",
         name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
     )
-    apply_transpose(
-        scope, out_values_name, proba_output_name, container, perm=(0, 2, 1)
-    )
-
     if is_ensemble:
+        proba_output_name = scope.get_unique_variable_name("proba_output")
+        apply_transpose(
+            scope, out_values_name, proba_output_name, container, perm=(0, 2, 1)
+        )
         proba_result_name = scope.get_unique_variable_name("proba_result")
         apply_reducesum(
             scope, proba_output_name, sum_output_name, container, keepdims=1, axes=[2]
@@ -184,19 +194,12 @@ def predict(
         )
         return proba_result_name
     else:
-        apply_cast(
+        apply_transpose(
             scope,
-            proba_output_name,
-            cast_result_name,
-            container,
-            to=onnx_proto.TensorProto.BOOL,
-        )
-        apply_cast(
-            scope,
-            cast_result_name,
+            out_values_name,
             operator.outputs[1].full_name,
             container,
-            to=proto_dtype,
+            perm=(0, 2, 1),
         )
         apply_transpose(
             scope, out_values_name, transposed_result_name, container, perm=(2, 1, 0)
