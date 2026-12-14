@@ -79,6 +79,36 @@ def _split_leaf_values(values, n_trees):
     return np.array(parts)
 
 
+def _sums_are_exact(values, n_trees):
+    """
+    Tells whether every sum of at most *n_trees* of the non-negative
+    float64 *values* is exact in float64, whatever the order of the
+    additions.
+
+    Every value is a multiple of ``2**low``, the largest power of two
+    dividing all of them, and below ``2**exp``. A sum of at most *n_trees*
+    values is then a multiple of ``2**low`` below ``2**high`` with
+    ``high = exp + ceil(log2(n_trees))``, which float64 represents exactly
+    when ``high - low <= 53``. The float32 parts built by
+    :func:`_split_leaf_values` are multiples of ``2**low`` as well, so the
+    converted model and scikit-learn then compute the same depth sum.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    nonzero = values[values != 0]
+    if nonzero.size == 0:
+        return True
+    mantissas, exponents = np.frexp(nonzero)
+    # value == integer * 2 ** (exponent - 53) with integer < 2 ** 53.
+    integers = np.ldexp(mantissas, 53).astype(np.int64)
+    low = min(
+        int(exponent) - 53 + ((int(integer) & -int(integer)).bit_length() - 1)
+        for integer, exponent in zip(integers, exponents)
+    )
+    bits = int(np.ceil(np.log2(n_trees))) if n_trees > 1 else 0
+    high = int(exponents.max()) + bits
+    return high - low <= 53
+
+
 def _node_depths(tree):
     """Depth of every node, the root being at depth 1 as in scikit-learn."""
     depths = np.zeros(tree.node_count, dtype=np.float64)
@@ -311,8 +341,9 @@ def convert_sklearn_isolation_forest(
         )
         # The label compares the depth sum with the smallest depth sum
         # scikit-learn labels as an inlier, so it does not depend on the
-        # rounding of Pow. With one tree, the depth sum is exactly the leaf
-        # value scikit-learn adds, and the labels are equal. With more trees,
+        # rounding of Pow. When every partial sum of leaf values is exact in
+        # float64 (always the case with one tree), the depth sum is exactly
+        # the one scikit-learn computes, and the labels are equal. Otherwise
         # scikit-learn adds the leaf values tree after tree in float64 while
         # the split parts give the depth sum up to one rounding per part:
         # both are within a relative (n_estimators + n_parts) * eps / 2 of the
@@ -322,7 +353,11 @@ def convert_sklearn_isolation_forest(
         # percentile), so the threshold is lowered by twice that bound. The
         # score and decision outputs are not modified.
         min_depth = _min_inlier_depth(n_estimators * norm, op.offset_)
-        if n_estimators > 1 and np.isfinite(min_depth):
+        if (
+            n_estimators > 1
+            and np.isfinite(min_depth)
+            and not _sums_are_exact(leaf_values, n_estimators)
+        ):
             min_depth -= (
                 np.finfo(np.float64).eps * (n_estimators + parts.shape[0]) * min_depth
             )

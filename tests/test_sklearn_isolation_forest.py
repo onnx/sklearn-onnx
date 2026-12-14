@@ -155,6 +155,26 @@ class TestSklearnIsolationForest(unittest.TestCase):
         self.assertIn(-1, got[0].ravel().tolist())
 
     @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    def test_isolation_forest_negative_decision_near_zero_exact_sum(self):
+        # Every leaf value is 1 or 2, so the depth sum over ten trees is
+        # exact in float64 and the label must follow the sign of a decision
+        # of about -4.4e-16 without any tolerance.
+        train = np.array([[0.0], [1.0], [1.0]], dtype=np.float32)
+        model = IsolationForest(
+            n_estimators=10, contamination=1e-15, random_state=0
+        ).fit(train)
+        decision = model.decision_function(train)
+        self.assertTrue(np.any((decision < 0) & (decision > -1e-15)))
+        model_onnx = to_onnx(
+            model,
+            train[:1],
+            options={"score_samples": True},
+            target_opset={"": TARGET_OPSET, "ai.onnx.ml": TARGET_OPSET_ML},
+        )
+        got = self._check_outputs(model, model_onnx, train)
+        self.assertIn(-1, got[0].ravel().tolist())
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
     def test_isolation_forest_constant_training_data(self):
         # Every tree is a single leaf, so scikit-learn scores every sample
         # -0.5 and the decision is 0 up to its float64 rounding, which
@@ -283,6 +303,9 @@ class TestSklearnIsolationForest(unittest.TestCase):
         return got
 
     def _check_reference_outputs(self, model, model_onnx, data, decimal=5):
+        if pv.Version(onnx.__version__) < pv.Version("1.14"):
+            # onnx.reference implements the ai.onnx.ml operators since 1.14.
+            self.skipTest("onnx.reference cannot run TreeEnsembleRegressor")
         from onnx.reference import ReferenceEvaluator
 
         got = ReferenceEvaluator(model_onnx).run(None, {"X": data})
