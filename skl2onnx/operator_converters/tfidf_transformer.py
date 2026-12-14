@@ -9,10 +9,12 @@ from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
 from ..common._apply_operation import (
     apply_add,
+    apply_cast,
     apply_log,
     apply_mul,
     apply_identity,
     apply_normalizer,
+    apply_sub,
 )
 
 
@@ -40,15 +42,19 @@ def convert_sklearn_tfidf_transformer(
         container.add_initializer(zero, proto_dtype, [1], [0])
         container.add_initializer(one, proto_dtype, [1], [1])
         present = scope.get_unique_variable_name("present")
+        mask = scope.get_unique_variable_name("mask")
+        absent = scope.get_unique_variable_name("absent")
         safe_tf = scope.get_unique_variable_name("safe_tf")
         logged = scope.get_unique_variable_name("logged")
-        scaled = scope.get_unique_variable_name("scaled")
         sublinear = scope.get_unique_variable_name("sublinear")
         container.add_node("Greater", [data[0], zero], present)
-        container.add_node("Where", [present, data[0], one], safe_tf)
+        # Where requires opset 9. For nonnegative frequencies, use
+        # log(tf + (1 - mask)) + mask, where mask is 1 for present terms.
+        apply_cast(scope, present, mask, container, to=proto_dtype)
+        apply_sub(scope, [one, mask], absent, container)
+        apply_add(scope, [data[0], absent], safe_tf, container)
         apply_log(scope, safe_tf, logged, container)
-        apply_add(scope, [logged, one], scaled, container, broadcast=1)
-        container.add_node("Where", [present, scaled, zero], sublinear)
+        apply_add(scope, [logged, mask], sublinear, container)
         data = [sublinear]
 
     if op.use_idf:
