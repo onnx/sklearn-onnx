@@ -518,6 +518,33 @@ class TestSklearnIsolationForest(unittest.TestCase):
         self._check_outputs(model, model_onnx, test)
         self._check_reference_outputs(model, model_onnx, test)
 
+    def test_isolation_forest_tree_ensemble_5_not_imported(self):
+        # onnx < 1.16 has no TreeEnsemble class: importing the converter
+        # module must not require it.
+        import skl2onnx.operator_converters.isolation_forest as module
+
+        self.assertFalse(hasattr(module, "OnnxTreeEnsemble_5"))
+
+    @unittest.skipIf(IsolationForest is None, reason="old scikit-learn")
+    @unittest.skipIf(not EXACT_AVAILABLE, reason="TreeEnsemble not available")
+    def test_isolation_forest_exact_with_deprecated_tree_ops(self):
+        # ai.onnx.ml opset 5 deprecates TreeEnsembleRegressor, still used by
+        # RandomTreesEmbedding: the exact path cannot share a model with it.
+        from sklearn.ensemble import RandomTreesEmbedding
+        from sklearn.pipeline import make_pipeline
+
+        train, _ = self._outlier_data()
+        pipe = make_pipeline(
+            RandomTreesEmbedding(n_estimators=3, sparse_output=False, random_state=0),
+            IsolationForest(n_estimators=4, random_state=0),
+        ).fit(train)
+        with self.assertRaisesRegex(RuntimeError, "deprecated in that opset"):
+            to_onnx(pipe, train[:1], target_opset={"": TARGET_OPSET, "ai.onnx.ml": 5})
+        model_onnx = to_onnx(
+            pipe, train[:1], target_opset={"": TARGET_OPSET, "ai.onnx.ml": 3}
+        )
+        onnx.checker.check_model(model_onnx)
+
 
 if __name__ == "__main__":
     logging.getLogger("skl2onnx").setLevel(logging.ERROR)

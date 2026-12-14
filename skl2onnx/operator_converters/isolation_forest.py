@@ -23,7 +23,6 @@ from ..algebra.onnx_ops import (
     OnnxPow,
     OnnxReduceSumApi11,
     OnnxSlice,
-    OnnxTreeEnsemble_5,
 )
 
 
@@ -266,6 +265,10 @@ def _exact_depth_sum(op, input_name, opv):
     as scikit-learn compares its float32 copy of the features with float64
     thresholds.
     """
+    # Imported here: onnx < 1.16 has no ai.onnx.ml opset 5 and no
+    # TreeEnsemble class, which must not prevent importing this module.
+    from ..algebra.onnx_ops import OnnxTreeEnsemble_5
+
     n_estimators = len(op.estimators_)
     featureids, splits, missing, roots = [], [], [], []
     true_ids, true_leafs, false_ids, false_leafs = [], [], [], []

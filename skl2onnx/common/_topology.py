@@ -1754,6 +1754,25 @@ def _update_domain_version(container, onnx_model, verbose=0):
                 purified_operator_set[op_domain], op_version
             )
 
+    # ai.onnx.ml opset 5 deprecates TreeEnsembleRegressor and
+    # TreeEnsembleClassifier: a model importing that opset must not contain
+    # them, the checker and onnxruntime reject such a model.
+    if (purified_operator_set.get("ai.onnx.ml", None) or 0) >= 5:
+        deprecated = sorted(
+            {
+                node.op_type
+                for node in container.nodes
+                if node.domain == "ai.onnx.ml"
+                and node.op_type in ("TreeEnsembleRegressor", "TreeEnsembleClassifier")
+            }
+        )
+        if deprecated:
+            raise RuntimeError(
+                "The model needs ai.onnx.ml opset 5 but also contains %s, "
+                "deprecated in that opset. Convert it with "
+                "target_opset={'ai.onnx.ml': 3}." % ", ".join(deprecated)
+            )
+
     # Fill operator sets
     done = set()
     i = 0
