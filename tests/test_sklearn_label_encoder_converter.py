@@ -23,14 +23,15 @@ ort_version = ".".join(ort_version.split(".")[:2])
 
 class TestSklearnLabelEncoderConverter(unittest.TestCase):
     def test_integral_label_inputs(self):
-        for dtype, tensor_type in [
-            (np.bool_, BooleanTensorType),
-            (np.int32, Int32TensorType),
-            (np.uint8, UInt8TensorType),
+        for dtype, tensor_type, fit_dtype in [
+            (np.bool_, BooleanTensorType, np.bool_),
+            (np.int32, Int32TensorType, np.int32),
+            (np.int32, Int32TensorType, np.float64),
+            (np.uint8, UInt8TensorType, np.uint8),
         ]:
-            with self.subTest(dtype=dtype):
+            with self.subTest(dtype=dtype, fit_dtype=fit_dtype):
                 data = np.array([255, 0, 1, 255], dtype=dtype)
-                model = LabelEncoder().fit(data)
+                model = LabelEncoder().fit(data.astype(fit_dtype))
                 converted = convert_sklearn(
                     model,
                     initial_types=[("input", tensor_type([None]))],
