@@ -17,6 +17,7 @@
   `TreeEnsemble` and computes labels exactly as scikit-learn does; `ai.onnx.ml`
   opset 5 can now be requested explicitly
   [#1304](https://github.com/onnx/sklearn-onnx/pull/1304).
+* Fix Binarizer conversion for int64 inputs and preserve the output type
 
 ## 1.21.0
 
