@@ -105,6 +105,10 @@ if onnx_opset_version() >= 18:
                         raise RuntimeError(
                             f"Issue with shape={data.shape} and axis={axis}."
                         ) from e
+                if select_last_index == 1:
+                    # Map the first maximum of the reversed axis back to its index.
+                    index = _argmax(np.flip(data, axis), axis=axis, keepdims=keepdims)
+                    return (data.shape[axis] - 1 - index,)
                 raise NotImplementedError("Unused in sklearn-onnx.")
 
         class ReduceLogSumExp_1(OpRunReduceNumpy):
