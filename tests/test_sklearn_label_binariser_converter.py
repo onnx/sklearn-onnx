@@ -20,6 +20,8 @@ class TestSklearnLabelBinariser(unittest.TestCase):
         from test_utils import InferenceSessionEx
 
         cases = [
+            (np.array([7, 7, 7]), 1, 0),
+            (np.array([7, 7, 7]), 5, -2),
             (np.array([1, 2, 3]), 16777217, -16777217),
             (np.array([[0, 1], [1, 0], [1, 1]]), 1, -2),
             (np.array([[0, 2], [2, 0]]), 1, -2),

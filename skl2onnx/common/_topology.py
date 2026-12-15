@@ -77,7 +77,7 @@ try:
 except (ImportError, KeyError):
     OPSET_TO_IR_VERSION = _default_OPSET_TO_IR_VERSION()
 
-OPSET_ML_TO_OPSET = {1: 11, 2: 15, 3: 18}
+OPSET_ML_TO_OPSET = {1: 11, 2: 15, 3: 18, 4: 20, 5: 21}
 
 logger = getLogger("skl2onnx")
 
@@ -91,6 +91,11 @@ def get_default_opset_for_domain(domain):
     if domain == "":
         return main_opset
     if domain == "ai.onnx.ml":
+        if main_opset >= 21:
+            # Converters pin the versions of the operators they use. Only
+            # IsolationForest uses ai.onnx.ml opset 5 (TreeEnsemble), and only
+            # when it is explicitly requested through target_opset.
+            return 5
         if main_opset >= 18:
             return 3
         if main_opset >= 6:
@@ -1747,6 +1752,25 @@ def _update_domain_version(container, onnx_model, verbose=0):
         else:
             purified_operator_set[op_domain] = max(
                 purified_operator_set[op_domain], op_version
+            )
+
+    # ai.onnx.ml opset 5 deprecates TreeEnsembleRegressor and
+    # TreeEnsembleClassifier: a model importing that opset must not contain
+    # them, the checker and onnxruntime reject such a model.
+    if (purified_operator_set.get("ai.onnx.ml", None) or 0) >= 5:
+        deprecated = sorted(
+            {
+                node.op_type
+                for node in container.nodes
+                if node.domain == "ai.onnx.ml"
+                and node.op_type in ("TreeEnsembleRegressor", "TreeEnsembleClassifier")
+            }
+        )
+        if deprecated:
+            raise RuntimeError(
+                "The model needs ai.onnx.ml opset 5 but also contains %s, "
+                "deprecated in that opset. Convert it with "
+                "target_opset={'ai.onnx.ml': 3}." % ", ".join(deprecated)
             )
 
     # Fill operator sets
