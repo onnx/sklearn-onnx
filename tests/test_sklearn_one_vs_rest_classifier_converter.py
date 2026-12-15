@@ -14,6 +14,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.svm import LinearSVC
+from sklearn.tree import DecisionTreeClassifier
 
 try:
     from sklearn.utils._testing import ignore_warnings
@@ -36,6 +37,38 @@ ort_version = ".".join(ort_version.split(".")[:2])
 
 
 class TestOneVsRestClassifierConverter(unittest.TestCase):
+    def test_ovr_probability_ties(self):
+        X = np.array([[0], [0], [1], [1]], dtype=np.float32)
+        for target in ([10, 20, 30, 30], [20, 30, 10, 10], [10, 20, 20, 20]):
+            model = OneVsRestClassifier(DecisionTreeClassifier(random_state=0))
+            model.fit(X, target)
+            for opset in sorted({min(11, TARGET_OPSET), TARGET_OPSET}):
+                with self.subTest(target=target, opset=opset):
+                    self._check_ovr_predictions(model, X, opset)
+
+    @unittest.skipIf(TARGET_OPSET < 22, reason="requires opset 22")
+    def test_ovr_zero_probability_rows(self):
+        X = np.eye(3, dtype=np.float32)
+        model = OneVsRestClassifier(DecisionTreeClassifier(random_state=0))
+        model.fit(X, [10, 20, 30])
+        query = np.vstack([X, np.zeros((1, 3), dtype=np.float32)])
+        np.testing.assert_array_equal(model.predict_proba(query)[-1], [0, 0, 0])
+        self._check_ovr_predictions(model, query, TARGET_OPSET)
+
+    def _check_ovr_predictions(self, model, X, opset):
+        converted = convert_sklearn(
+            model,
+            initial_types=[("X", FloatTensorType([None, X.shape[1]]))],
+            options={id(model): {"zipmap": False}},
+            target_opset=opset,
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, probabilities = session.run(None, {"X": X})
+        np.testing.assert_allclose(probabilities, model.predict_proba(X), atol=1e-6)
+        np.testing.assert_array_equal(labels, model.predict(X))
+
     @unittest.skipIf(True, reason="bug to fix later")
     @ignore_warnings(category=warnings_to_skip)
     def test_ovr_linear_svc(self):
