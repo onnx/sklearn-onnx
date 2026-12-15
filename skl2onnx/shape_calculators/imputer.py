@@ -44,7 +44,11 @@ def calculate_sklearn_imputer_output_shapes(operator):
 
     N = operator.inputs[0].get_first_dimension()
     if operator.type in {"SklearnSimpleImputer", "SklearnImputer"}:
-        output.type.shape = [N, len(imputer_feature_indices(operator.raw_operator))]
+        imputer = operator.raw_operator
+        width = len(imputer_feature_indices(imputer))
+        if getattr(imputer, "add_indicator", False):
+            width += len(imputer.indicator_.features_)
+        output.type.shape = [N, width]
         return
 
     C = 0
@@ -55,6 +59,8 @@ def calculate_sklearn_imputer_output_shapes(operator):
             C = None
             break
 
+    if C is not None and getattr(operator.raw_operator, "add_indicator", False):
+        C += len(operator.raw_operator.indicator_.features_)
     output.type.shape = [N, C]
 
 
