@@ -214,6 +214,7 @@ def convert_one_vs_rest_classifier(
             )
             conc_name = merged_prob_name
 
+        release = tuple(int(v) for v in sklearn_version.split(".")[:2])
         if use_raw_scores:
             apply_identity(scope, conc_name, operator.outputs[1].full_name, container)
         elif container.main_opset < 22:
@@ -223,16 +224,18 @@ def convert_one_vs_rest_classifier(
             )
         else:
             row_sum = scope.get_unique_variable_name("row_sum")
-            nonzero = scope.get_unique_variable_name("nonzero")
-            one = scope.get_unique_variable_name("one")
-            divisor = scope.get_unique_variable_name("divisor")
             axis_name = scope.get_unique_variable_name("axis_name")
             container.add_initializer(axis_name, onnx.TensorProto.INT64, [1], [1])
-            container.add_initializer(one, proto_dtype, [], [1.0])
             container.add_node("ReduceSum", [conc_name, axis_name], [row_sum])
-            # predict_proba leaves rows with zero total probability unchanged.
-            apply_cast(scope, row_sum, nonzero, container, to=onnx.TensorProto.BOOL)
-            container.add_node("Where", [nonzero, row_sum, one], divisor)
+            divisor = row_sum
+            # Since 1.7, predict_proba leaves zero-sum rows unchanged.
+            if release >= (1, 7):
+                nonzero = scope.get_unique_variable_name("nonzero")
+                one = scope.get_unique_variable_name("one")
+                divisor = scope.get_unique_variable_name("divisor")
+                container.add_initializer(one, proto_dtype, [], [1.0])
+                apply_cast(scope, row_sum, nonzero, container, to=onnx.TensorProto.BOOL)
+                container.add_node("Where", [nonzero, row_sum, one], divisor)
             container.add_node(
                 "Div", [conc_name, divisor], operator.outputs[1].full_name
             )
@@ -244,7 +247,7 @@ def convert_one_vs_rest_classifier(
             len(op.estimators_) > 1
             and not is_regressor(op.estimators_[0])
             and not hasattr(op, "decision_function")
-            and tuple(int(v) for v in sklearn_version.split(".")[:2]) < (1, 8)
+            and release < (1, 8)
         )
         if select_last and container.main_opset < 12:
             # Older ArgMax has no select_last_index. Keep the probability output

@@ -52,8 +52,12 @@ class TestOneVsRestClassifierConverter(unittest.TestCase):
         model = OneVsRestClassifier(DecisionTreeClassifier(random_state=0))
         model.fit(X, [10, 20, 30])
         query = np.vstack([X, np.zeros((1, 3), dtype=np.float32)])
-        np.testing.assert_array_equal(model.predict_proba(query)[-1], [0, 0, 0])
-        self._check_ovr_predictions(model, query, TARGET_OPSET)
+        self.assertTrue(
+            all(est.predict_proba(query)[-1, 1] == 0 for est in model.estimators_)
+        )
+        # Before 1.7, the source classifier returns NaNs for this row.
+        with np.errstate(invalid="ignore"):
+            self._check_ovr_predictions(model, query, TARGET_OPSET)
 
     def _check_ovr_predictions(self, model, X, opset):
         converted = convert_sklearn(
