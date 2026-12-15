@@ -3,6 +3,7 @@
 import unittest
 
 from io import BytesIO
+from unittest import mock
 import numpy as np
 from numpy.testing import assert_almost_equal
 import onnx
@@ -25,6 +26,7 @@ from skl2onnx.algebra.onnx_ops import (
     OnnxArgMin,
     OnnxSqrt,
     OnnxArrayFeatureExtractor,
+    OnnxIdentity,
     OnnxMul,
     OnnxPad,
     OnnxBatchNormalization,
@@ -540,6 +542,83 @@ class TestOnnxOperators(unittest.TestCase):
         )
         nn_onnx = node.to_onnx({"X": X}, target_opset=TARGET_OPSET)
         self.assertEqual(len(nn_onnx.graph.output), 1)
+
+    def test_verify_add_to_raises_without_state(self):
+        node = OnnxAdd("X", "X", op_version=TARGET_OPSET)
+        with self.assertRaises(RuntimeError):
+            node._verify_add_to_()
+
+    def test_verify_add_to_is_memoized_on_shared_dag_nodes(self):
+        # Chain where each level reuses the same previous node as both inputs --
+        # the DAG shape a shared ColumnTransformer/Pipeline step produces. A
+        # naive walk revisits the shared node once per path, doubling per level.
+        n_levels = 20
+        node = OnnxIdentity("X", op_version=TARGET_OPSET)
+        for i in range(n_levels):
+            kwargs = {"op_version": TARGET_OPSET}
+            if i == n_levels - 1:
+                kwargs["output_names"] = ["Y"]
+            node = OnnxAdd(node, node, **kwargs)
+
+        X = np.array([[1.0, 2.0]], dtype=np.float32)
+        call_count = 0
+        original = OnnxOperator._verify_add_to_
+
+        def counting_verify(self):
+            nonlocal call_count
+            call_count += 1
+            return original(self)
+
+        with mock.patch.object(OnnxOperator, "_verify_add_to_", counting_verify):
+            node.to_onnx(
+                {"X": X},
+                outputs=[("Y", FloatTensorType([None, 2]))],
+                target_opset=TARGET_OPSET,
+            )
+
+        # Memoized: verified once per node, plus a few cheap no-op re-checks.
+        # Unmemoized, this chain triggers 2 ** (n_levels + 1) - 1 = 2097151
+        # calls, so this bound leaves a huge margin below exponential blowup.
+        self.assertLessEqual(call_count, 5 * n_levels + 10)
+        self.assertGreater(call_count, n_levels)
+
+        # Re-verifying an already-verified node is O(1), not just the first walk.
+        call_count = 0
+        with mock.patch.object(OnnxOperator, "_verify_add_to_", counting_verify):
+            node._verify_add_to_()
+        self.assertEqual(call_count, 1)
+
+    def test_verify_add_to_does_not_memoize_a_node_whose_descendant_fails(self):
+        # "parent built, child not" (isolating _verify_add_to_'s bookkeeping
+        # from add_to/to_onnx). Memoizing before recursion would mark the
+        # parent verified despite the impending failure, letting a retry
+        # skip re-checking it.
+        child = OnnxIdentity("X", op_version=TARGET_OPSET)  # state is None: unbuilt
+        parent = OnnxAdd(child, child, op_version=TARGET_OPSET)
+        parent.state = object()  # mark only the parent as already built
+
+        with self.assertRaises(RuntimeError):
+            parent._verify_add_to_()
+        # Must raise again -- a failed walk must not memoize the parent.
+        with self.assertRaises(RuntimeError):
+            parent._verify_add_to_()
+
+    def test_clean_attributes_resets_verification_flag(self):
+        # Clearing state (to_onnx()'s rebuild path) must also clear the
+        # verified flag, or _verify_add_to_ would short-circuit past it.
+        node = OnnxIdentity("X", op_version=TARGET_OPSET)
+        node.state = object()
+        node._verify_add_to_()
+        self.assertTrue(node._add_to_verified)
+
+        node._clean_attributes("state")
+        self.assertIsNone(node.state)
+        self.assertFalse(
+            node._add_to_verified,
+            "clearing state must also invalidate memoized verification",
+        )
+        with self.assertRaises(RuntimeError):
+            node._verify_add_to_()
 
 
 if __name__ == "__main__":

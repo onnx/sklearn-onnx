@@ -370,6 +370,7 @@ class OnnxOperator:
             )
 
         self.state = None
+        self._add_to_verified = False
         self.domain = domain
         self.kwargs = kwargs
         self.onnx_prefix_name = None
@@ -774,6 +775,8 @@ class OnnxOperator:
         self._verify_add_to_()
 
     def _verify_add_to_(self):
+        if self._add_to_verified:
+            return
         if self.state is None:
             raise RuntimeError(
                 "Graph was not produced for operator '{}': {}.".format(
@@ -783,6 +786,9 @@ class OnnxOperator:
         for i in self.inputs:
             if hasattr(i, "_verify_add_to_"):
                 i._verify_add_to_()
+        # Set only after children pass: marking first would let a node whose
+        # descendant fails survive a retry, skipping re-verification.
+        self._add_to_verified = True
 
     @property
     def outputs(self):
@@ -894,6 +900,9 @@ class OnnxOperator:
         for arg in args:
             if arg in ("state", "output_names_"):
                 setattr(self, arg, None)
+                if arg == "state":
+                    # Unbuilt again: drop the stale verified flag too.
+                    self._add_to_verified = False
             elif hasattr(self, arg):
                 delattr(self, arg)
         if recursive:
