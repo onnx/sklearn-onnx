@@ -122,15 +122,23 @@ def _get_doc_template_sklearn():
                 pass
 
             def render(self, **context):
-                schemas = context["schemas"]
-                rows = []
-                for sch in schemas:
-                    doc = sch.doc or ""
-                    name = sch.name
-                    if name is None:
-                        raise RuntimeError("An operator must have a name.")
-                    rows.extend([name, "=" * len(name), "", doc, ""])
-                return "\n".join(rows)
+                rows = ["\n"]
+                for cl in context["classes"]:
+                    name = cl.__name__
+                    shape_name = getattr(cl._fct_shape_calc, "__name__", "")
+                    converter_name = getattr(cl._fct_converter, "__name__", "")
+                    rows.append(
+                        f"\n\n.. _l-sklops-{name}:\n\n"
+                        f"{name}\n{'=' * len(name)}\n\n"
+                        "Corresponding :class:`OnnxSubGraphOperatorMixin\n"
+                        "<skl2onnx.algebra.onnx_subgraph_operator_mixin.\n"
+                        "OnnxSubGraphOperatorMixin>` for model\n"
+                        f"**{cl.operator_name}**.\n\n"
+                        f"* Shape calculator: *{shape_name}*\n"
+                        f"* Converter: *{converter_name}*\n\n"
+                        f"{context['format_doc'](cl)}\n\n"
+                    )
+                return "".join(rows)
 
     return Template(
         textwrap.dedent("""
