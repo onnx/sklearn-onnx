@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-from onnx.helper import make_tensor
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
-from ..common._apply_operation import apply_mul
+from ..common._apply_operation import apply_cast, apply_mul, apply_reshape
 from ..common.utils_classifier import _finalize_converter_classes
 from ..common.data_types import guess_proto_type, Int64TensorType
 from .._supported_operators import sklearn_operator_name_map
@@ -20,7 +19,7 @@ def convert_voting_classifier(
 
     *predict_proba* is not defined by *scikit-learn* when ``voting='hard'``.
     The converted model still defines a probability vector equal to the
-    highest probability obtained for each class over all estimators.
+    weighted fraction of estimators voting for each class.
 
     *scikit-learn* enables both modes, transformer and predictor
     for the voting classifier. *ONNX* does not make this
@@ -39,16 +38,16 @@ def convert_voting_classifier(
     op = operator.raw_operator
     n_classes = len(op.classes_)
 
-    classes_ind_name = scope.get_unique_variable_name("classes_ind")
-    container.add_initializer(
-        classes_ind_name,
-        onnx_proto.TensorProto.INT64,
-        (1, n_classes),
-        list(range(n_classes)),
-    )
+    if op.voting == "hard":
+        classes_ind_name = scope.get_unique_variable_name("classes_ind")
+        container.add_initializer(
+            classes_ind_name,
+            onnx_proto.TensorProto.INT64,
+            (1, n_classes),
+            list(range(n_classes)),
+        )
 
     probs_names = []
-    one_name = None
     for i, estimator in enumerate(op.estimators_):
         if estimator is None:
             continue
@@ -66,58 +65,21 @@ def convert_voting_classifier(
         this_operator.outputs.append(prob_name)
 
         if op.voting == "hard":
-            if one_name is None:
-                shape_name = scope.get_unique_variable_name("shape")
-                container.add_node(
-                    "Shape",
-                    prob_name.onnx_name,
-                    shape_name,
-                    name=scope.get_unique_operator_name("Shape"),
-                )
-                zero_name = scope.get_unique_variable_name("zero")
-                container.add_node(
-                    "ConstantOfShape",
-                    shape_name,
-                    zero_name,
-                    name=scope.get_unique_operator_name("CoSA"),
-                    value=make_tensor("value", proto_dtype, (1,), [0.0]),
-                    op_version=9,
-                )
-                one_name = scope.get_unique_variable_name("one")
-                container.add_node(
-                    "ConstantOfShape",
-                    shape_name,
-                    one_name,
-                    name=scope.get_unique_operator_name("CoSB"),
-                    value=make_tensor("value", proto_dtype, (1,), [1.0]),
-                    op_version=9,
-                )
-
-            argmax_output_name = scope.get_unique_variable_name("argmax_output")
-            container.add_node(
-                "ArgMax",
-                prob_name.onnx_name,
-                argmax_output_name,
-                name=scope.get_unique_operator_name("ArgMax"),
-                axis=1,
+            # VotingClassifier fits members on encoded labels. Their predictions
+            # can differ from the argmax of calibrated or clipped probabilities.
+            column = scope.get_unique_variable_name("label_column")
+            apply_reshape(
+                scope, label_name.onnx_name, column, container, desired_shape=(-1, 1)
             )
-
             equal_name = scope.get_unique_variable_name("equal")
             container.add_node(
                 "Equal",
-                [argmax_output_name, classes_ind_name],
+                [column, classes_ind_name],
                 equal_name,
                 name=scope.get_unique_operator_name("Equal"),
             )
-
-            max_proba_name = scope.get_unique_variable_name("probsmax")
-            container.add_node(
-                "Where",
-                [equal_name, one_name, zero_name],
-                max_proba_name,
-                name=scope.get_unique_operator_name("Where"),
-            )
-            prob_name = max_proba_name
+            prob_name = scope.get_unique_variable_name("votes")
+            apply_cast(scope, equal_name, prob_name, container, to=proto_dtype)
         else:
             prob_name = prob_name.onnx_name
 

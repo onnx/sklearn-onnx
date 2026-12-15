@@ -8,7 +8,7 @@ import numpy
 import pandas
 from sklearn import __version__ as sklver
 from sklearn.base import BaseEstimator, TransformerMixin
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import VotingClassifier
 from sklearn.preprocessing import OrdinalEncoder
@@ -76,6 +76,34 @@ class TestVotingClassifierConverter(unittest.TestCase):
         dump_data_and_model(
             Xd.astype(numpy.float32), model, model_onnx, basename="CustomTransformerMul"
         )
+
+    @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
+    def test_hard_vote_uses_member_prediction(self):
+        model = VotingClassifier(
+            estimators=[("sgd", SGDClassifier(loss="modified_huber", random_state=0))],
+            voting="hard",
+            flatten_transform=False,
+        )
+        model.fit(
+            numpy.arange(6, dtype=numpy.float32).reshape(-1, 1),
+            [10, 10, 20, 20, 30, 30],
+        )
+        member = model.estimators_[0]
+        member.coef_ = numpy.array([[1], [2], [-1]], dtype=numpy.float32)
+        member.intercept_ = numpy.zeros(3, dtype=numpy.float32)
+        X = numpy.array([[1], [-1]], dtype=numpy.float32)
+        # The first two scores both clip to 1 for the first sample.
+        self.assertEqual(member.predict_proba(X)[0].argmax(), 0)
+        self.assertEqual(member.predict(X)[0], 1)
+        converted = to_onnx(
+            model, X, options={id(model): {"zipmap": False}}, target_opset=TARGET_OPSET
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, votes = session.run(None, {"X": X})
+        numpy.testing.assert_array_equal(labels, model.predict(X))
+        numpy.testing.assert_array_equal(votes, [[0, 1, 0], [0, 0, 1]])
 
     @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
     def test_voting_hard_binary(self):
