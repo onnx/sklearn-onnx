@@ -18,6 +18,25 @@ def convert_sklearn_label_encoder(
     attrs = {"name": scope.get_unique_operator_name(op_type)}
     inputs = operator.input_full_names
     classes = op.classes_
+    values = np.arange(len(classes))
+    narrow_input = not isinstance(
+        operator.inputs[0].type, (FloatTensorType, Int64TensorType, StringTensorType)
+    )
+    if (
+        narrow_input
+        and np.issubdtype(classes.dtype, np.floating)
+        and classes.dtype.itemsize > 4
+    ):
+        # FLOAT would merge distinct integers above 2**24. Only integral
+        # classes can match these inputs, but keep their original indices.
+        valid = (
+            (classes == np.trunc(classes)) & (classes >= -(2**63)) & (classes < 2**63)
+        )
+        if not valid.any():
+            raise RuntimeError("LabelEncoder has no classes representable as int64.")
+        classes = classes[valid].astype(np.int64)
+        values = values[valid]
+
     if np.issubdtype(classes.dtype, np.floating):
         attrs["keys_floats"] = classes
     elif np.issubdtype(classes.dtype, np.integer) or classes.dtype == np.bool_:
@@ -25,9 +44,7 @@ def convert_sklearn_label_encoder(
     else:
         attrs["keys_strings"] = np.array([s.encode("utf-8") for s in classes])
     # LabelEncoder v2 requires narrow integral inputs to match the key type.
-    if "keys_strings" not in attrs and not isinstance(
-        operator.inputs[0].type, (FloatTensorType, Int64TensorType, StringTensorType)
-    ):
+    if "keys_strings" not in attrs and narrow_input:
         cast = scope.get_unique_variable_name("label_input")
         to = (
             onnx_proto.TensorProto.FLOAT
@@ -36,7 +53,7 @@ def convert_sklearn_label_encoder(
         )
         apply_cast(scope, inputs[0], cast, container, to=to)
         inputs = [cast]
-    attrs["values_int64s"] = np.arange(len(classes))
+    attrs["values_int64s"] = values
 
     cop = container.target_opset_any_domain("ai.onnx.ml")
     if cop is not None and cop < 2:
