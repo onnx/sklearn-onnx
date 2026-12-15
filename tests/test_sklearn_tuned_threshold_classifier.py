@@ -5,6 +5,8 @@ import numpy as np
 from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 from sklearn.utils._testing import ignore_warnings
 from skl2onnx import to_onnx
@@ -36,6 +38,79 @@ def _onnx120() -> bool:
 
 
 class TestSklearnTunedThresholdClassifierConverter(unittest.TestCase):
+    @unittest.skipUnless(
+        has_fixed_threshold_classifier(), "requires FixedThresholdClassifier"
+    )
+    def test_exported_decision_threshold(self):
+        from test_utils import InferenceSessionEx
+
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
+        from sklearn.svm import LinearSVC, SVC
+
+        for estimator in (
+            LogisticRegression(),
+            make_pipeline(StandardScaler(), LogisticRegression()),
+            LinearSVC(),
+            SVC(),
+            SVC(probability=True, random_state=0),
+        ):
+            for pos_label in (0, 1):
+                with self.subTest(estimator=estimator, pos_label=pos_label):
+                    model = FixedThresholdClassifier(
+                        estimator,
+                        response_method="decision_function",
+                        threshold=0.5,
+                        pos_label=pos_label,
+                    ).fit(x, (x[:, 0] > 0).astype(np.int64))
+                    graph = to_onnx(
+                        model,
+                        x[:1],
+                        target_opset=18,
+                        options={id(model): {"zipmap": False}},
+                    )
+                    labels, scores = InferenceSessionEx(graph.SerializeToString()).run(
+                        None, {"X": x}
+                    )
+                    np.testing.assert_array_equal(labels, model.predict(x))
+                    if hasattr(estimator, "predict_proba"):
+                        np.testing.assert_allclose(
+                            scores, model.predict_proba(x), atol=1e-6
+                        )
+
+    @unittest.skipUnless(
+        has_fixed_threshold_classifier(), "requires FixedThresholdClassifier"
+    )
+    def test_decision_threshold_score_types(self):
+        from sklearn.ensemble import GradientBoostingClassifier
+        from sklearn.model_selection import FixedThresholdClassifier
+        from test_utils import InferenceSessionEx
+
+        for estimator, dtype in (
+            (LogisticRegression(), np.float64),
+            (
+                GradientBoostingClassifier(loss="exponential", random_state=0),
+                np.float32,
+            ),
+        ):
+            with self.subTest(estimator=estimator):
+                x = np.linspace(-2, 2, 40, dtype=dtype).reshape(-1, 1)
+                model = FixedThresholdClassifier(
+                    estimator, threshold=0.0, response_method="decision_function"
+                ).fit(x, (x[:, 0] > 0).astype(np.int64))
+                graph = to_onnx(
+                    model,
+                    x[:1],
+                    target_opset=18,
+                    options={id(model): {"zipmap": False}},
+                )
+                labels, proba = InferenceSessionEx(graph.SerializeToString()).run(
+                    None, {"X": x}
+                )
+                np.testing.assert_array_equal(labels, model.predict(x))
+                np.testing.assert_allclose(proba, model.predict_proba(x), atol=1e-6)
+
     @unittest.skipIf(
         not has_tuned_theshold_classifier(),
         reason="TunedThresholdClassifierCV not available",

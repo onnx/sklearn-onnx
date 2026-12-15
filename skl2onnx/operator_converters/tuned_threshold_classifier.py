@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
+from copy import deepcopy
+
 import numpy as np
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
-from ..common.data_types import Int64TensorType
+from ..common.data_types import DoubleTensorType, Int64TensorType
 from ..common._apply_operation import apply_cast, apply_reshape
 from .._supported_operators import sklearn_operator_name_map
 from ..proto import onnx_proto
@@ -50,15 +52,54 @@ def _convert_threshold_classifier(
         "Identity", [prob_name.onnx_name], [operator.outputs[1].full_name]
     )
 
-    # Extract probability of the positive class: proba[:, pos_label_idx]
+    method = op.response_method
+    if method == "auto":
+        method = (
+            "predict_proba"
+            if hasattr(estimator, "predict_proba")
+            else "decision_function"
+        )
+    score_name = prob_name.onnx_name
+    if method == "decision_function" and hasattr(estimator, "predict_proba"):
+        if not container.has_options(estimator, "raw_scores"):
+            raise NotImplementedError(
+                f"The converter for {type(estimator).__name__} "
+                "does not expose raw decision scores."
+            )
+        # Options are keyed by estimator identity. A separate conversion keeps
+        # the public probability output while obtaining scores for the labels.
+        score_estimator = deepcopy(estimator)
+        score_op = scope.declare_local_operator(op_type, score_estimator)
+        score_op.inputs = operator.inputs
+        raw = scope.declare_local_variable(
+            "raw_scores", operator.outputs[1].type.__class__()
+        )
+        raw_label = scope.declare_local_variable("raw_label", Int64TensorType())
+        score_op.outputs.extend([raw_label, raw])
+        scope.add_options(id(score_estimator), {"raw_scores": True})
+        container.add_options(id(score_estimator), {"raw_scores": True})
+        score_name = raw.onnx_name
+
+    elif method == "decision_function" and container.has_options(
+        estimator, "raw_scores"
+    ):
+        # Without predict_proba the existing second output already carries scores.
+        scope.add_options(id(estimator), {"raw_scores": True})
+        container.add_options(id(estimator), {"raw_scores": True})
+
+    # The last binary decision-score column corresponds to classes_[1],
+    # including converters that return only that column.
     pos_col_name = scope.get_unique_variable_name("pos_col_idx")
     container.add_initializer(
-        pos_col_name, onnx_proto.TensorProto.INT64, [1], [pos_label_idx]
+        pos_col_name,
+        onnx_proto.TensorProto.INT64,
+        [1],
+        [-1 if method == "decision_function" else pos_label_idx],
     )
     pos_proba_name = scope.get_unique_variable_name("pos_proba")
     container.add_node(
         "Gather",
-        [prob_name.onnx_name, pos_col_name],
+        [score_name, pos_col_name],
         pos_proba_name,
         name=scope.get_unique_operator_name("Gather"),
         axis=1,
@@ -72,13 +113,22 @@ def _convert_threshold_classifier(
         desired_shape=(-1,),
     )
 
-    # Compare with threshold: is_positive = (pos_proba >= threshold).
-    # Use float32 for the threshold since classifier probabilities are always
-    # output as float32 regardless of the declared output type.
+    if method == "decision_function" and pos_label_idx == 0:
+        signed_score = scope.get_unique_variable_name("positive_decision")
+        container.add_node("Neg", pos_proba_flat_name, signed_score)
+        pos_proba_flat_name = signed_score
+
+    comparison_type = onnx_proto.TensorProto.FLOAT
+    if isinstance(operator.inputs[0].type, DoubleTensorType):
+        # Some classifiers still produce float scores for double inputs.
+        comparison_type = onnx_proto.TensorProto.DOUBLE
+        wide_score = scope.get_unique_variable_name("comparison_score")
+        apply_cast(
+            scope, pos_proba_flat_name, wide_score, container, to=comparison_type
+        )
+        pos_proba_flat_name = wide_score
     threshold_name = scope.get_unique_variable_name("threshold")
-    container.add_initializer(
-        threshold_name, onnx_proto.TensorProto.FLOAT, [], [float(threshold)]
-    )
+    container.add_initializer(threshold_name, comparison_type, [], [float(threshold)])
     is_pos_name = scope.get_unique_variable_name("is_positive")
     container.add_node(
         "GreaterOrEqual",
@@ -191,7 +241,15 @@ def convert_sklearn_fixed_threshold_classifier(
     if threshold == "auto":
         # When threshold is "auto", use 0.5 for predict_proba (the default
         # response method when available).
-        threshold = 0.5
+        threshold = (
+            0.0
+            if op.response_method == "decision_function"
+            or (
+                op.response_method == "auto"
+                and not hasattr(op.estimator_, "predict_proba")
+            )
+            else 0.5
+        )
 
     _convert_threshold_classifier(
         scope,
