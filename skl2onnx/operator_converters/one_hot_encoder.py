@@ -2,9 +2,14 @@
 
 
 import numpy as np
-from packaging.version import Version
 from sklearn import __version__ as sklearn_version
-from ..common._apply_operation import apply_cast, apply_concat, apply_reshape, apply_sub
+from ..common._apply_operation import (
+    apply_cast,
+    apply_concat,
+    apply_reducesum,
+    apply_reshape,
+    apply_sub,
+)
 from ..common.data_types import (
     Int64TensorType,
     StringTensorType,
@@ -114,11 +119,9 @@ def convert_sklearn_one_hot_encoder(
 
     unknown_mode = ohe_op.handle_unknown
     if unknown_mode == "warn":
-        unknown_mode = (
-            "infrequent_if_exist"
-            if Version(sklearn_version).release[:2] >= (1, 8)
-            else "ignore"
-        )
+        # "warn" started grouping unknowns in scikit-learn 1.8.
+        release = tuple(int(part) for part in sklearn_version.split(".")[:2])
+        unknown_mode = "infrequent_if_exist" if release >= (1, 8) else "ignore"
 
     result, categories_len = [], 0
     for index, enum_c in enumerate(enum_cats):
@@ -149,9 +152,17 @@ def convert_sklearn_one_hot_encoder(
 
         attrs = {"name": scope.get_unique_operator_name("OneHotEncoder")}
         group_unknown = unknown_mode == "infrequent_if_exist"
-        attrs["zeros"] = int(
-            unknown_mode == "ignore" or (group_unknown and n_cats is None)
-        )
+        attrs["zeros"] = int(unknown_mode == "ignore" or group_unknown)
+
+        # When unknowns share the rare bucket, only frequent keys need columns.
+        if (
+            group_unknown
+            and n_cats
+            and isinstance(
+                inp_type, (Int32TensorType, Int64TensorType, StringTensorType)
+            )
+        ):
+            categories = categories[:n_cats]
 
         ohe_output = None
         if isinstance(inp_type, (Int64TensorType, Int32TensorType)):
@@ -238,17 +249,22 @@ def convert_sklearn_one_hot_encoder(
                     flags = scores
                 container.add_node("ArgMax", flags, codes, axis=1, keepdims=1)
                 name = codes
-                attrs["cats_int64s"] = np.arange(1, len(categories) + 1, dtype=np.int64)
-                if n_cats is not None and group_unknown:
+                if n_cats is not None:
+                    # Code zero stays unknown for ignore/error. All fitted rare
+                    # categories share the last code before one-hot expansion.
+                    bucket = n_cats + 1
                     lookup = scope.get_unique_variable_name("category_codes")
                     name = scope.get_unique_variable_name("grouped_category")
+                    mapping = np.minimum(np.arange(len(categories) + 1), bucket)
+                    if group_unknown:
+                        mapping[0] = bucket
                     container.add_initializer(
-                        lookup,
-                        onnx_proto.TensorProto.INT64,
-                        [len(categories) + 1],
-                        [n_cats + 1, *attrs["cats_int64s"]],
+                        lookup, onnx_proto.TensorProto.INT64, mapping.shape, mapping
                     )
                     container.add_node("Gather", [lookup, codes], name)
+                    categories = categories[:bucket]
+
+                attrs["cats_int64s"] = np.arange(1, len(categories) + 1, dtype=np.int64)
         else:
             raise RuntimeError(
                 f"Input type {inp_type} is not supported for OneHotEncoder. "
@@ -295,33 +311,49 @@ def convert_sklearn_one_hot_encoder(
                 name=scope.get_unique_operator_name("Gather"),
             )
             ohe_output, categories = extracted_outputs_name, indices_to_keep
-        elif n_cats is not None:
-            split_name = scope.get_unique_variable_name("split_name")
-            container.add_initializer(
-                split_name,
-                onnx_proto.TensorProto.INT64,
-                [2],
-                [n_cats, len(categories) - n_cats],
-            )
-
-            spl1 = scope.get_unique_variable_name("split1")
-            spl2 = scope.get_unique_variable_name("split2")
-
-            # let's sum every counts after n_cats
-            container.add_node("Split", [ohe_output, split_name], [spl1, spl2], axis=-1)
-            axis_name = scope.get_unique_variable_name("axis_name")
-            container.add_initializer(
-                axis_name, onnx_proto.TensorProto.INT64, [1], [-1]
-            )
-            red_name = scope.get_unique_variable_name("red_name")
-            container.add_node("ReduceSum", [spl2, axis_name], red_name, keepdims=1)
-            conc_name = scope.get_unique_variable_name("conc_name")
-            container.add_node("Concat", [spl1, red_name], conc_name, axis=-1)
-            ohe_output = conc_name
-            categories = categories[: n_cats + 1]
+        elif n_cats is not None and not isinstance(
+            inp_type, (FloatTensorType, DoubleTensorType)
+        ):
+            frequent = ohe_output
+            rare = scope.get_unique_variable_name("rare")
+            if group_unknown:
+                count = scope.get_unique_variable_name("frequent_match")
+                one = scope.get_unique_variable_name("one")
+                container.add_initializer(one, onnx_proto.TensorProto.FLOAT, [1], [1.0])
+                apply_reducesum(scope, frequent, count, container, axes=[2])
+                if n_cats:
+                    # No frequent match means the value is rare or unseen.
+                    apply_sub(scope, [one, count], rare, container)
+                else:
+                    # All values, including unseen ones, share the only bucket.
+                    container.add_node("Max", [one, count], rare)
+            else:
+                tail = ohe_output
+                if n_cats:
+                    frequent = scope.get_unique_variable_name("frequent")
+                    tail = scope.get_unique_variable_name("infrequent")
+                    sizes = [n_cats, len(categories) - n_cats]
+                    if container.target_opset < 13:
+                        container.add_node(
+                            "Split", ohe_output, [frequent, tail], axis=2, split=sizes
+                        )
+                    else:
+                        split_name = scope.get_unique_variable_name("split_name")
+                        container.add_initializer(
+                            split_name, onnx_proto.TensorProto.INT64, [2], sizes
+                        )
+                        container.add_node(
+                            "Split", [ohe_output, split_name], [frequent, tail], axis=2
+                        )
+                apply_reducesum(scope, tail, rare, container, axes=[2])
+            if n_cats:
+                ohe_output = scope.get_unique_variable_name("grouped")
+                apply_concat(scope, [frequent, rare], ohe_output, container, axis=-1)
+            else:
+                ohe_output = rare
 
         result.append(ohe_output)
-        categories_len += len(categories)
+        categories_len += len(categories) if n_cats is None else n_cats + 1
 
     if len(result) == 1:
         concat_result_name = result[0]

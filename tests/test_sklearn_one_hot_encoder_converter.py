@@ -3,6 +3,7 @@
 """Tests scikit-learn's OneHotEncoder converter."""
 
 import unittest
+from itertools import product
 import sys
 import packaging.version as pv
 import numpy
@@ -129,6 +130,82 @@ class TestSklearnOneHotEncoderConverter(unittest.TestCase):
             self.assertEqual((attrs.get("broadcast"), attrs.get("axis")), (1, 1))
             result = ReferenceEvaluator(graph).run(None, {"X": x})[0]
             numpy.testing.assert_array_equal(result, model.transform(x).toarray())
+
+    def test_infrequent_integer_and_string_unknowns(self):
+        for dtype, tensor in (
+            (numpy.int32, Int32TensorType),
+            (numpy.int64, Int64TensorType),
+            (str, StringTensorType),
+        ):
+            train = numpy.array(
+                [[1, 4, 1], [1, 4, 2], [2, 4, 3], [3, 4, 4]], dtype=dtype
+            )
+            data = numpy.array([[1, 4, 1], [2, 4, 2], [9, 9, 9]], dtype=dtype)
+            for policy, opset in product(
+                ("ignore", "infrequent_if_exist", "error"), (11, 18)
+            ):
+                with self.subTest(dtype=dtype, policy=policy, opset=opset):
+                    model = OneHotEncoder(min_frequency=2, handle_unknown=policy)
+                    model.fit(train)
+                    graph = convert_sklearn(
+                        model,
+                        initial_types=[
+                            ("A", tensor([None, 1])),
+                            ("B", tensor([None, 2])),
+                        ],
+                        target_opset=opset,
+                    )
+                    sess = InferenceSession(
+                        graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    if policy == "error":
+                        with self.assertRaisesRegex(OrtFail, "(?i)unknown category"):
+                            sess.run(None, {"A": data[:, :1], "B": data[:, 1:]})
+                        known = data[:-1]
+                    else:
+                        known = data
+                    result = sess.run(None, {"A": known[:, :1], "B": known[:, 1:]})[0]
+                    numpy.testing.assert_array_equal(
+                        result, model.transform(known).toarray()
+                    )
+                    self.assertEqual(
+                        graph.graph.output[0].type.tensor_type.shape.dim[1].dim_value, 4
+                    )
+
+    def test_compact_float_infrequent_codes(self):
+        train = numpy.array([[i, 0] for i in range(40)] + [[1, 0]] * 4, numpy.float32)
+        data = numpy.array([[1, 0], [2, 0], [39, 0], [0.5, 0]], numpy.float32)
+        for policy in ("ignore", "infrequent_if_exist", "error"):
+            with self.subTest(policy=policy):
+                model = OneHotEncoder(max_categories=2, handle_unknown=policy).fit(
+                    train
+                )
+                graph = convert_sklearn(
+                    model,
+                    initial_types=[
+                        ("A", FloatTensorType([None, 1])),
+                        ("B", FloatTensorType([None, 1])),
+                    ],
+                    target_opset=18,
+                )
+                for node in graph.graph.node:
+                    self.assertNotIn(node.op_type, {"Split", "ReduceSum"})
+                    for attr in node.attribute:
+                        if attr.name == "cats_int64s":
+                            self.assertLessEqual(len(attr.ints), 2)
+                sess = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                if policy == "error":
+                    with self.assertRaisesRegex(OrtFail, "(?i)unknown category"):
+                        sess.run(None, {"A": data[:, :1], "B": data[:, 1:]})
+                    known = data[:-1]
+                else:
+                    known = data
+                result = sess.run(None, {"A": known[:, :1], "B": known[:, 1:]})[0]
+                numpy.testing.assert_array_equal(
+                    result, model.transform(known).toarray()
+                )
 
     def test_numeric_unknown_with_infrequent_bucket(self):
         train = numpy.array([[0, 2], [1, 2], [1, 2]], numpy.float32)
