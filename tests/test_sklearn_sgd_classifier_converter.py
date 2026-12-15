@@ -23,6 +23,25 @@ LOG_LOSS = "log_loss" if pv.Version(skl_version) >= pv.Version("1.1") else "log"
 
 
 class TestSGDClassifierConverter(unittest.TestCase):
+    def test_multiclass_log_loss_saturated_probabilities(self):
+        model = SGDClassifier(loss=LOG_LOSS, random_state=0)
+        model.fit(np.arange(6, dtype=np.float32).reshape(-1, 1), [0, 0, 1, 1, 2, 2])
+        model.coef_ = np.array([[1], [2], [-1]], dtype=np.float32)
+        model.intercept_ = np.zeros(3, dtype=np.float32)
+        X = np.array([[20], [1]], dtype=np.float32)
+        converted = convert_sklearn(
+            model,
+            initial_types=[("X", FloatTensorType([None, 1]))],
+            options={id(model): {"zipmap": False}},
+            target_opset=TARGET_OPSET,
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        label, proba = session.run(None, {"X": X})
+        assert_array_equal(label, model.predict(X))
+        np.testing.assert_allclose(proba, model.predict_proba(X), atol=1e-6)
+
     def test_model_sgd_binary_class_hinge(self):
         model, X = fit_classification_model(
             SGDClassifier(loss="hinge", random_state=42), 2
