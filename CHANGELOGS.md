@@ -7,6 +7,16 @@
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
   (or a numpy scalar) instead of raising "Unsupported proposed value"
   [#1332](https://github.com/onnx/sklearn-onnx/pull/1332).
+* IsolationForest: the graph node count no longer grows with the number of trees
+  (one TreeEnsembleRegressor from `ai.onnx.ml` opset 1 for the whole forest),
+  scores are computed in float64 so labels match scikit-learn when the decision is
+  0, and `max_features < 1.0`, double and integer inputs are supported; the
+  converter now requires opset 7 or later for the main domain
+  [#1128](https://github.com/onnx/sklearn-onnx/issues/1128). With
+  `target_opset={"": 21, "ai.onnx.ml": 5}` (onnxruntime 1.21 or later), it uses
+  `TreeEnsemble` and computes labels exactly as scikit-learn does; `ai.onnx.ml`
+  opset 5 can now be requested explicitly
+  [#1304](https://github.com/onnx/sklearn-onnx/pull/1304).
 
 ## 1.21.0
 
