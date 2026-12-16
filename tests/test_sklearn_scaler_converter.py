@@ -7,7 +7,10 @@ Tests scikit-learn's standard scaler converter.
 import unittest
 import packaging.version as pv
 import numpy
+from onnx import numpy_helper
 from onnxruntime import __version__ as ort_version
+from onnxruntime import InferenceSession
+from sklearn.datasets import load_digits
 from sklearn.preprocessing import (
     StandardScaler,
     RobustScaler,
@@ -186,6 +189,58 @@ class TestSklearnScalerConverter(unittest.TestCase):
             model,
             basename="SklearnStandardScalerFloat32DivCast",
         )
+
+    def test_standard_scaler_div_cast_preserves_offset_precision(self):
+        data = load_digits().data
+        model = StandardScaler().fit(data)
+        model_onnx = convert_sklearn(
+            model,
+            "scaler",
+            [("input", FloatTensorType([None, 64]))],
+            options={id(model): {"div": "div_cast"}},
+            target_opset=TARGET_OPSET,
+        )
+
+        sub_node = next(node for node in model_onnx.graph.node if node.op_type == "Sub")
+        offset = next(
+            initializer
+            for initializer in model_onnx.graph.initializer
+            if initializer.name == sub_node.input[1]
+        )
+        numpy.testing.assert_array_equal(numpy_helper.to_array(offset), model.mean_)
+
+        input_data = data.astype(numpy.float32)
+        actual = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        ).run(None, {"input": input_data})[0]
+        expected = model.transform(input_data.astype(numpy.float64))
+        numpy.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+
+    def test_robust_scaler_div_cast_preserves_offset_precision(self):
+        data = load_digits().data / 3.0
+        model = RobustScaler().fit(data)
+        model_onnx = convert_sklearn(
+            model,
+            "scaler",
+            [("input", FloatTensorType([None, 64]))],
+            options={id(model): {"div": "div_cast"}},
+            target_opset=TARGET_OPSET,
+        )
+
+        sub_node = next(node for node in model_onnx.graph.node if node.op_type == "Sub")
+        offset = next(
+            initializer
+            for initializer in model_onnx.graph.initializer
+            if initializer.name == sub_node.input[1]
+        )
+        numpy.testing.assert_array_equal(numpy_helper.to_array(offset), model.center_)
+
+        input_data = data.astype(numpy.float32)
+        actual = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        ).run(None, {"input": input_data})[0]
+        expected = model.transform(input_data.astype(numpy.float64))
+        numpy.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
 
     @ignore_warnings(category=DeprecationWarning)
     def test_standard_scaler_floats_no_std(self):

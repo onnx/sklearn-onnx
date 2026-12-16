@@ -116,6 +116,7 @@ def convert_sklearn_scaler(
     dtype = guess_numpy_type(operator.inputs[0].type)
     if dtype != np.float64:
         dtype = np.float32
+    offset_orig = attrs["offset"]
     for k in attrs:
         v = attrs[k]
         if isinstance(v, np.ndarray) and v.dtype != dtype:
@@ -162,7 +163,7 @@ def convert_sklearn_scaler(
             cast = OnnxCast(
                 feature_name, to=onnx_proto.TensorProto.DOUBLE, op_version=opv
             )
-            sub = OnnxSub(cast, attrs["offset"].astype(np.float64), op_version=opv)
+            sub = OnnxSub(cast, offset_orig.astype(np.float64), op_version=opv)
             div = OnnxDiv(sub, inv_scale.astype(np.float64), op_version=opv)
             cast = OnnxCast(
                 div,
