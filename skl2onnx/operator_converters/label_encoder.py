@@ -3,7 +3,12 @@
 
 import numpy as np
 from ..common._apply_operation import apply_cast
-from ..common.data_types import FloatTensorType, Int64TensorType, StringTensorType
+from ..common.data_types import (
+    BooleanTensorType,
+    FloatTensorType,
+    Int64TensorType,
+    StringTensorType,
+)
 from ..proto import onnx_proto
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
@@ -19,8 +24,19 @@ def convert_sklearn_label_encoder(
     inputs = operator.input_full_names
     classes = op.classes_
     values = np.arange(len(classes))
+    input_type = operator.inputs[0].type
+    if classes.dtype == np.bool_ and not isinstance(
+        input_type, (BooleanTensorType, FloatTensorType, StringTensorType)
+    ):
+        # LabelEncoder.transform casts to the fitted dtype before lookup:
+        # every nonzero integer is True, not an unknown label.
+        boolean = scope.get_unique_variable_name("label_bool")
+        apply_cast(scope, inputs[0], boolean, container, to=onnx_proto.TensorProto.BOOL)
+        inputs = [boolean]
+        input_type = BooleanTensorType()
+
     narrow_input = not isinstance(
-        operator.inputs[0].type, (FloatTensorType, Int64TensorType, StringTensorType)
+        input_type, (FloatTensorType, Int64TensorType, StringTensorType)
     )
     if (
         narrow_input

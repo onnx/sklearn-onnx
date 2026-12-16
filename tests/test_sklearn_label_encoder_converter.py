@@ -29,6 +29,9 @@ class TestSklearnLabelEncoderConverter(unittest.TestCase):
     def test_integral_label_inputs(self):
         for dtype, tensor_type, fit_dtype, labels in [
             (np.bool_, BooleanTensorType, np.bool_, [True, False, True]),
+            (np.int32, Int32TensorType, np.bool_, [-2, 0, 1, 2]),
+            (np.uint32, UInt32TensorType, np.bool_, [2, 4294967295]),
+            (np.int64, Int64TensorType, np.bool_, [0, 2**40, -1]),
             (np.int8, Int8TensorType, np.int8, [-128, 0, 127]),
             (np.int16, Int16TensorType, np.int16, [-32768, 0, 32767]),
             (np.int32, Int32TensorType, np.int32, [255, 0, 1, 255]),
