@@ -252,6 +252,9 @@ def _parse_sklearn_simple_model(scope, model, inputs, custom_parsers=None, alias
             otype = guess_tensor_type(inputs[0].type)
         variable = scope.declare_local_variable("variable", otype)
         this_operator.outputs.append(variable)
+    elif alias == "SklearnLabelEncoder":
+        variable = scope.declare_local_variable("variable", Int64TensorType())
+        this_operator.outputs.append(variable)
     elif type(model) in {CastTransformer}:
         dtype = model.dtype
         if dtype == np.float32:
