@@ -41,23 +41,13 @@ class RawNameTest(unittest.TestCase):
             "float_input)",
         ):
             with self.subTest(raw_name=raw_name):
-                if "(" in raw_name:
-                    with self.assertRaises(ValueError):
-                        convert_sklearn(
-                            clr,
-                            initial_types=[
-                                (raw_name, FloatTensorType([None, X.shape[1]]))
-                            ],
-                            target_opset=TARGET_OPSET,
-                        )
-                else:
-                    clr_onnx = convert_sklearn(
-                        clr,
-                        initial_types=[(raw_name, FloatTensorType([None, X.shape[1]]))],
-                        target_opset=TARGET_OPSET,
-                    )
-                    pred_onnx = self._predict(clr_onnx, X)
-                    assert_almost_equal(pred, pred_onnx)
+                clr_onnx = convert_sklearn(
+                    clr,
+                    initial_types=[(raw_name, FloatTensorType([None, X.shape[1]]))],
+                    target_opset=TARGET_OPSET,
+                )
+                pred_onnx = self._predict(clr_onnx, X)
+                assert_almost_equal(pred, pred_onnx)
 
 
 if __name__ == "__main__":
