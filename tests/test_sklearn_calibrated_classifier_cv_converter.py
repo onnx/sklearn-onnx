@@ -24,12 +24,13 @@ try:
     from sklearn.ensemble import HistGradientBoostingClassifier
 except ImportError:
     HistGradientBoostingClassifier = None
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from sklearn.svm import SVC, NuSVC, LinearSVC
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.exceptions import ConvergenceWarning
@@ -46,6 +47,7 @@ except ImportError:
     # scikit-learn < 0.22
     from sklearn.utils.testing import ignore_warnings
 from skl2onnx import convert_sklearn
+from skl2onnx.sklapi import CastTransformer
 from skl2onnx.common.data_types import (
     DoubleTensorType,
     FloatTensorType,
@@ -742,6 +744,88 @@ class TestSklearnCalibratedClassifierCVTemperatureConverters(unittest.TestCase):
                 assert_array_equal(
                     model.predict(X_eval), np.full(X_eval.shape[0], label)
                 )
+                self._check_model(model, X_eval)
+
+    @unittest.skipIf(
+        pv.Version(sklearn_version) < pv.Version("1.10"),
+        reason="Probability-first calibration requires scikit-learn >= 1.10.",
+    )
+    @ignore_warnings(category=ConvergenceWarning)
+    def test_sigmoid_float32_multiclass_saturated_probabilities(self):
+        X, y = make_classification(
+            n_samples=200, n_features=8, n_informative=5, n_classes=3, random_state=19
+        )
+        X = X.astype(np.float32)
+        X_eval = X[:30] * np.float32(1000)
+        for estimator in (
+            LogisticRegression(max_iter=3000, random_state=19),
+            make_pipeline(
+                StandardScaler(with_mean=False, with_std=False),
+                LogisticRegression(max_iter=3000, random_state=19),
+            ),
+            make_pipeline(
+                StandardScaler(), LogisticRegression(max_iter=3000, random_state=19)
+            ),
+            SGDClassifier(loss="log_loss", random_state=2),
+            MLPClassifier(random_state=3),
+            GaussianNB(),
+        ):
+            with self.subTest(estimator=estimator):
+                model = CalibratedClassifierCV(estimator, cv=2, method="sigmoid").fit(
+                    X, y
+                )
+                base = model.calibrated_classifiers_[0].estimator
+                probabilities = base.predict_proba(X_eval)
+                self.assertEqual(probabilities.dtype, np.float32)
+                self.assertTrue((probabilities == 0).any())
+                self.assertTrue((probabilities == 1).any())
+                self._check_model(model, X_eval)
+
+    @unittest.skipIf(
+        pv.Version(sklearn_version) < pv.Version("1.10"),
+        reason="Probability-first calibration requires scikit-learn >= 1.10.",
+    )
+    def test_probability_calibration_response_precision(self):
+        X_train, X_test, y_train, y_test = self._data(2)
+        for method, fit_type, inference_type, preprocessor in [
+            ("sigmoid", np.float32, np.float32, FunctionTransformer()),
+            ("temperature", np.float32, np.float64, None),
+            ("sigmoid", np.float64, np.float32, None),
+            ("temperature", np.float64, np.float32, None),
+            ("sigmoid", np.float32, np.float64, CastTransformer(dtype=np.float32)),
+            ("temperature", np.float32, np.float64, CastTransformer(dtype=np.float32)),
+        ]:
+            with self.subTest(
+                method=method,
+                fit_type=fit_type,
+                inference_type=inference_type,
+                preprocessor=preprocessor,
+            ):
+                classifier = LogisticRegression(max_iter=1000)
+                estimator = (
+                    make_pipeline(preprocessor, classifier)
+                    if preprocessor is not None
+                    else classifier
+                )
+                estimator.fit(X_train.astype(fit_type), y_train)
+                classifier.coef_[:] = 0
+                classifier.coef_[0, 0] = 1
+                classifier.intercept_[:] = 0
+                model = CalibratedClassifierCV(
+                    FrozenEstimator(estimator), method=method
+                ).fit(X_test.astype(fit_type), y_test)
+
+                calibrator = model.calibrated_classifiers_[0].calibrators[0]
+                if method == "temperature":
+                    if fit_type == np.float32:
+                        self.assertEqual(np.asarray(calibrator.beta_).dtype, np.float32)
+                    calibrator.beta_ = fit_type(0.1)
+                else:
+                    calibrator.a_ = -0.1
+                    calibrator.b_ = 1.0
+
+                X_eval = np.zeros((3, X_train.shape[1]), dtype=inference_type)
+                X_eval[:, 0] = [20, -20, 100]
                 self._check_model(model, X_eval)
 
     def test_frozen_existing_calibration_methods(self):

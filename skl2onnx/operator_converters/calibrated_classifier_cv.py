@@ -3,12 +3,16 @@
 import pprint
 import numpy as np
 from onnx import TensorProto
+from packaging.version import Version
+from sklearn import __version__ as sklearn_version
 from ..common._apply_operation import (
     apply_add,
     apply_cast,
+    apply_clip,
     apply_concat,
     apply_div,
     apply_exp,
+    apply_log,
     apply_mul,
     apply_reducesum,
     apply_reshape,
@@ -17,10 +21,19 @@ from ..common._apply_operation import (
 )
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
-from ..common.data_types import Int64TensorType, guess_proto_type
+from ..common.data_types import (
+    DoubleTensorType,
+    Int64TensorType,
+    guess_numpy_type,
+    guess_proto_type,
+)
 from ..common._registration import register_converter
+from .._parse import parse_sklearn_submodel
 from .._supported_operators import sklearn_operator_name_map
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression, SGDClassifier
+from sklearn.naive_bayes import GaussianNB, MultinomialNB
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 
 try:
@@ -29,8 +42,61 @@ except ImportError:
     FrozenEstimator = None
 
 
+_PROBABILITY_FIRST = Version(sklearn_version) >= Version("1.10")
+
+
+def _probability_type(estimator, input_type):
+    # These estimators can preserve float32 during probability prediction.
+    if isinstance(estimator, (LogisticRegression, SGDClassifier)):
+        parameter_dtype = estimator.coef_.dtype
+    elif isinstance(estimator, GaussianNB):
+        parameter_dtype = estimator.theta_.dtype
+    elif isinstance(estimator, MLPClassifier):
+        parameter_dtype = estimator.coefs_[0].dtype
+    else:
+        return TensorProto.DOUBLE
+    dtype = np.result_type(guess_numpy_type(input_type), parameter_dtype)
+    return TensorProto.FLOAT if dtype == np.float32 else TensorProto.DOUBLE
+
+
+def _clip_probabilities(scope, container, scores, proto_type):
+    dtype = np.float64 if proto_type == TensorProto.DOUBLE else np.float32
+    eps = np.finfo(dtype).eps
+    clipped = scope.get_unique_variable_name("calibration_clipped")
+    if container.target_opset < 8:
+        apply_clip(scope, scores, clipped, container, min=eps, max=1 - eps)
+    else:
+        low = scope.get_unique_variable_name("calibration_min")
+        high = scope.get_unique_variable_name("calibration_max")
+        container.add_initializer(low, proto_type, [], [dtype(eps)])
+        container.add_initializer(high, proto_type, [], [dtype(1 - eps)])
+        # Older Clip versions store bounds as float attributes and cannot
+        # represent 1 - eps for double inputs.
+        lower_bounded = scope.get_unique_variable_name("calibration_lower_bounded")
+        container.add_node(
+            "Max",
+            [scores, low],
+            lower_bounded,
+            name=scope.get_unique_operator_name("Max"),
+        )
+        container.add_node(
+            "Min",
+            [lower_bounded, high],
+            clipped,
+            name=scope.get_unique_operator_name("Min"),
+        )
+    return clipped
+
+
 def _transform_temperature(
-    scope, container, model, scores_name, n_classes, raw_scores, proto_type
+    scope,
+    container,
+    model,
+    scores_name,
+    n_classes,
+    raw_scores,
+    proto_type,
+    probability_type,
 ):
     """Apply scikit-learn's logit conversion and learned inverse temperature."""
     calibrators = (
@@ -41,9 +107,10 @@ def _transform_temperature(
     container.add_initializer(beta_name, proto_type, [], [calibrators[0].beta_])
     # Binary decision scores become (-s, s), whose row sums cannot be one.
     # All other responses need sklearn's probability-to-logit detection.
-    check_probabilities = n_classes != 2 or not raw_scores
-    if check_probabilities:
-        container.add_initializer(unity_name, proto_type, [], [1.0])
+    from_probabilities = probability_type is not None
+    check_probabilities = not from_probabilities and (n_classes != 2 or not raw_scores)
+    if check_probabilities or (from_probabilities and n_classes == 2):
+        container.add_initializer(unity_name, probability_type or proto_type, [], [1.0])
 
     if n_classes == 2:
         # sklearn extracts the positive-class response. Binary decision scores
@@ -75,7 +142,21 @@ def _transform_temperature(
         scores_name = binary_name
 
     logits_name = scores_name
-    if check_probabilities:
+    if from_probabilities:
+        # Centering log probabilities by row leaves the final softmax unchanged.
+        probabilities_name = _clip_probabilities(
+            scope,
+            container,
+            scores_name,
+            probability_type,
+        )
+        logits_name = scope.get_unique_variable_name("temperature_logits")
+        apply_log(scope, probabilities_name, logits_name, container)
+        if probability_type != proto_type:
+            cast_logits = scope.get_unique_variable_name("temperature_cast_logits")
+            apply_cast(scope, logits_name, cast_logits, container, to=proto_type)
+            logits_name = cast_logits
+    elif check_probabilities:
         # _convert_to_logits checks the whole batch, including multiclass
         # decision scores: values in [0, 1] and every row sum close to 1.
         zero_name = scope.get_unique_variable_name("temperature_zero")
@@ -534,58 +615,107 @@ def convert_calibrated_classifier_base_estimator(
     )
     while FrozenEstimator is not None and isinstance(base_model, FrozenEstimator):
         base_model = base_model.estimator
-    op_type = sklearn_operator_name_map[type(base_model)]
     n_classes = (
         len(model.classes_) if hasattr(model, "classes_") else len(base_model.classes_)
     )
     prob_name = [None] * n_classes
 
-    this_operator = scope.declare_local_operator(op_type, base_model)
     raw_scores = (
         container.has_options(base_model, "raw_scores")
         and type(base_model) not in model_proba
     )
-    if model.method == "temperature":
-        if container.target_opset < 9:
-            raise RuntimeError("Temperature scaling requires opset >= 9.")
-        raw_scores = hasattr(base_model, "decision_function")
+    if model.method == "temperature" and container.target_opset < 9:
+        raise RuntimeError("Temperature scaling requires opset >= 9.")
+    if _PROBABILITY_FIRST or model.method == "temperature":
+        raw_scores = (
+            not hasattr(base_model, "predict_proba")
+            if _PROBABILITY_FIRST
+            else hasattr(base_model, "decision_function")
+        )
         score_model = base_model
         while isinstance(score_model, Pipeline):
             score_model = score_model.steps[-1][1]
         if raw_scores and not container.has_options(score_model, "raw_scores"):
             raise NotImplementedError(
-                "Temperature scaling requires decision_function export for %r."
+                "Calibration requires decision_function export for %r."
                 % type(score_model)
             )
+    classifier_input = operator.inputs[0]
+    probability_type = None
+    if (
+        _PROBABILITY_FIRST
+        and not raw_scores
+        and model.method in ("sigmoid", "temperature")
+    ):
+        if container.target_opset >= 8:
+            # Export preprocessing before choosing the response precision. The
+            # pipeline wrapper would cast probabilities to the original input type.
+            while isinstance(base_model, Pipeline):
+                for _, step in base_model.steps[:-1]:
+                    if step is not None and step != "passthrough":
+                        (classifier_input,) = parse_sklearn_submodel(
+                            scope, step, [classifier_input]
+                        )
+                base_model = base_model.steps[-1][1]
+            probability_type = _probability_type(base_model, classifier_input.type)
+        else:
+            probability_type = proto_type2
+
     if raw_scores or (
-        model.method == "temperature"
+        (_PROBABILITY_FIRST or model.method == "temperature")
         and container.has_options(base_model, "raw_scores")
     ):
         container.add_options(id(base_model), {"raw_scores": raw_scores})
         scope.add_options(id(base_model), {"raw_scores": raw_scores})
-    this_operator.inputs = operator.inputs
+
+    response_type = guess_proto_type(classifier_input.type)
+    if response_type != TensorProto.DOUBLE:
+        response_type = TensorProto.FLOAT
+    if (
+        probability_type == TensorProto.DOUBLE
+        and response_type != TensorProto.DOUBLE
+        and isinstance(base_model, (LogisticRegression, MultinomialNB))
+    ):
+        # Preserve the response before it can round to zero or one.
+        double_input = scope.declare_local_variable(
+            "calibration_input", DoubleTensorType(classifier_input.type.shape)
+        )
+        apply_cast(
+            scope,
+            classifier_input.full_name,
+            double_input.full_name,
+            container,
+            to=TensorProto.DOUBLE,
+        )
+        classifier_input = double_input
+        response_type = TensorProto.DOUBLE
+    op_type = sklearn_operator_name_map[type(base_model)]
+    this_operator = scope.declare_local_operator(op_type, base_model)
+    this_operator.inputs = [classifier_input]
     label_name = scope.declare_local_variable("label", Int64TensorType())
     df_name = scope.declare_local_variable(
-        "uncal_probability", operator.inputs[0].type.__class__()
+        "uncal_probability", classifier_input.type.__class__()
     )
     this_operator.outputs.append(label_name)
     this_operator.outputs.append(df_name)
     df_inp = df_name.full_name
 
     if model.method == "temperature":
-        # Match the fitted calibrator's score precision. sklearn 1.9 may fit
-        # float32 linear models, whereas earlier versions use float64 scores.
+        # The inference response determines the clipping epsilon. The fitted
+        # inverse temperature only participates in the later logit scaling.
         calibrators = (
             model.calibrators if hasattr(model, "calibrators") else model.calibrators_
         )
         calibration_type = TensorProto.DOUBLE
-        if (
-            proto_type2 != TensorProto.DOUBLE
-            and np.asarray(calibrators[0].beta_).dtype == np.float32
-        ):
+        if (probability_type or proto_type2) != TensorProto.DOUBLE and np.asarray(
+            calibrators[0].beta_
+        ).dtype == np.float32:
             calibration_type = TensorProto.FLOAT
-        scores_name = scope.get_unique_variable_name("temperature_scores")
-        apply_cast(scope, df_inp, scores_name, container, to=calibration_type)
+        scores_type = probability_type or calibration_type
+        scores_name = df_inp
+        if response_type != scores_type:
+            scores_name = scope.get_unique_variable_name("temperature_scores")
+            apply_cast(scope, df_inp, scores_name, container, to=scores_type)
         probabilities_name = _transform_temperature(
             scope,
             container,
@@ -594,6 +724,7 @@ def convert_calibrated_classifier_base_estimator(
             n_classes,
             raw_scores,
             calibration_type,
+            probability_type,
         )
         # sklearn accumulates each calibrated classifier's probabilities in
         # float64, and chooses labels before casting the public ONNX output.
@@ -604,6 +735,26 @@ def convert_calibrated_classifier_base_estimator(
             )
             return double_name
         return probabilities_name
+
+    if model.method == "sigmoid" and probability_type is not None:
+        sigmoid_type = probability_type
+        score_input = df_inp
+        if response_type != sigmoid_type:
+            score_input = scope.get_unique_variable_name("sigmoid_scores")
+            apply_cast(scope, df_inp, score_input, container, to=sigmoid_type)
+        clipped = _clip_probabilities(scope, container, score_input, sigmoid_type)
+        unity = scope.get_unique_variable_name("sigmoid_unity")
+        complement = scope.get_unique_variable_name("sigmoid_complement")
+        odds = scope.get_unique_variable_name("sigmoid_odds")
+        logits = scope.get_unique_variable_name("sigmoid_logits")
+        container.add_initializer(unity, sigmoid_type, [], [1.0])
+        apply_sub(scope, [unity, clipped], complement, container)
+        apply_div(scope, [clipped, complement], odds, container)
+        apply_log(scope, odds, logits, container)
+        df_inp = logits
+        if sigmoid_type != proto_type2:
+            df_inp = scope.get_unique_variable_name("sigmoid_cast_logits")
+            apply_cast(scope, logits, df_inp, container, to=proto_type2)
 
     for k in range(n_classes):
         cur_k = k
