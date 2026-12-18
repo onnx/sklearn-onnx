@@ -7,7 +7,7 @@ from sklearn.cluster import KMeans, MiniBatchKMeans
 from sklearn.datasets import load_digits, load_iris
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType, Int64TensorType
-from test_utils import dump_data_and_model, TARGET_OPSET
+from test_utils import dump_data_and_model, InferenceSessionEx, TARGET_OPSET
 
 
 class TestSklearnKMeansModel(unittest.TestCase):
@@ -29,6 +29,20 @@ class TestSklearnKMeansModel(unittest.TestCase):
             model_onnx,
             basename="SklearnKMeans-Dec4",
         )
+
+    def test_kmeans_clustering_fixed_batch(self):
+        X = numpy.array([[0], [2], [10], [12], [20], [22]], dtype=numpy.float32)
+        model = KMeans(n_clusters=3, n_init=1, random_state=42).fit(X)
+        samples = numpy.array([[1], [21]], dtype=numpy.float32)
+        graph = convert_sklearn(
+            model,
+            initial_types=[("input", FloatTensorType([2, 1]))],
+            target_opset=TARGET_OPSET,
+        )
+        session = InferenceSessionEx(graph.SerializeToString())
+        labels, distances = session.run(None, {"input": samples})
+        numpy.testing.assert_array_equal(labels, model.predict(samples))
+        numpy.testing.assert_allclose(distances, model.transform(samples))
 
     def test_kmeans_clustering_noshape(self):
         data = load_iris()

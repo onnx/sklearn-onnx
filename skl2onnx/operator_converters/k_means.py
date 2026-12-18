@@ -14,7 +14,6 @@ from ..algebra.onnx_ops import (
     OnnxArgMin,
     OnnxCast,
     OnnxSqrt,
-    OnnxMul,
 )
 
 
@@ -92,11 +91,8 @@ def convert_sklearn_kmeans(
     rs = OnnxReduceSumSquareApi18(input_name, axes=[1], keepdims=1, op_version=opv)
 
     if options["gemm"]:
-        N = X.get_first_dimension()
-        if isinstance(N, int):
-            zeros = np.zeros((N,), dtype=dtype)
-        else:
-            zeros = OnnxMul(rs, np.array([0], dtype=dtype), op_version=opv)
+        # Gemm broadcasts its bias over the (samples, clusters) result.
+        zeros = np.zeros(C.shape[0], dtype=dtype)
         gemm_out = OnnxGemm(input_name, C, zeros, alpha=-2.0, transB=1, op_version=opv)
     else:
         gemm_out = OnnxMatMul(input_name, (C.T * (-2)).astype(dtype), op_version=opv)
