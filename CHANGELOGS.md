@@ -17,6 +17,8 @@
   `TreeEnsemble` and computes labels exactly as scikit-learn does; `ai.onnx.ml`
   opset 5 can now be requested explicitly
   [#1304](https://github.com/onnx/sklearn-onnx/pull/1304).
+* Import `IterativeImputer` directly from `sklearn.impute` on scikit-learn 1.10
+  or later, so importing skl2onnx no longer raises a `UserWarning`.
 
 ## 1.21.0
 
