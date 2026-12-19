@@ -34,7 +34,8 @@ def calculate_sklearn_svm_output_shapes(operator):
     N = operator.inputs[0].get_first_dimension()
     if operator.type in ["SklearnOneClassSVM"]:
         operator.outputs[0].type = Int64TensorType([N, 1])
-        operator.outputs[1].type.shape = [N, 1]
+        for score in operator.outputs[1:]:
+            score.type.shape = [N, 1]
     elif operator.type in ["SklearnSVC"] or isinstance(op, (SVC, NuSVC)):
         number_of_classes = len(op.classes_)
         check_input_and_output_numbers(

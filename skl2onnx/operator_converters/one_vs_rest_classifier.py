@@ -2,10 +2,12 @@
 
 import numpy as np
 import onnx
+from sklearn import __version__ as sklearn_version
 from sklearn.base import is_regressor
 from sklearn.svm import LinearSVC
 from ..proto import onnx_proto
 from ..common._apply_operation import (
+    apply_argmax,
     apply_concat,
     apply_identity,
     apply_mul,
@@ -212,6 +214,7 @@ def convert_one_vs_rest_classifier(
             )
             conc_name = merged_prob_name
 
+        release = tuple(int(v) for v in sklearn_version.split(".")[:2])
         if use_raw_scores:
             apply_identity(scope, conc_name, operator.outputs[1].full_name, container)
         elif container.main_opset < 22:
@@ -220,22 +223,47 @@ def convert_one_vs_rest_classifier(
                 scope, conc_name, operator.outputs[1].full_name, container, axis=1, p=1
             )
         else:
-            mean_name = scope.get_unique_variable_name("mean_name")
+            row_sum = scope.get_unique_variable_name("row_sum")
             axis_name = scope.get_unique_variable_name("axis_name")
             container.add_initializer(axis_name, onnx.TensorProto.INT64, [1], [1])
-            container.add_node("ReduceSum", [conc_name, axis_name], [mean_name])
+            container.add_node("ReduceSum", [conc_name, axis_name], [row_sum])
+            divisor = row_sum
+            # Since 1.7, predict_proba leaves zero-sum rows unchanged.
+            if release >= (1, 7):
+                nonzero = scope.get_unique_variable_name("nonzero")
+                one = scope.get_unique_variable_name("one")
+                divisor = scope.get_unique_variable_name("divisor")
+                container.add_initializer(one, proto_dtype, [], [1.0])
+                apply_cast(scope, row_sum, nonzero, container, to=onnx.TensorProto.BOOL)
+                container.add_node("Where", [nonzero, row_sum, one], divisor)
             container.add_node(
-                "Div", [conc_name, mean_name], operator.outputs[1].full_name
+                "Div", [conc_name, divisor], operator.outputs[1].full_name
             )
 
-        # extracts the labels
+        # Before scikit-learn 1.8, multiclass OVR kept the last maximum.
+        # Equal probabilities need not imply equal decision_function scores.
+        classes = op.classes_
+        select_last = (
+            len(op.estimators_) > 1
+            and not is_regressor(op.estimators_[0])
+            and not hasattr(op, "decision_function")
+            and release < (1, 8)
+        )
+        if select_last and container.main_opset < 12:
+            # Older ArgMax has no select_last_index. Keep the probability output
+            # in the original order and reverse only the label path.
+            conc_name = scope.get_unique_variable_name("reversed_scores")
+            apply_concat(scope, probs_names[::-1], conc_name, container, axis=1)
+            classes = classes[::-1]
+
         label_name = scope.get_unique_variable_name("label_name")
-        container.add_node(
-            "ArgMax",
+        apply_argmax(
+            scope,
             conc_name,
             label_name,
-            name=scope.get_unique_operator_name("ArgMax"),
+            container,
             axis=1,
+            select_last_index=int(select_last),
         )
 
         _finalize_converter_classes(
@@ -243,7 +271,7 @@ def convert_one_vs_rest_classifier(
             label_name,
             operator.outputs[0].full_name,
             container,
-            op.classes_,
+            classes,
             proto_dtype,
         )
 

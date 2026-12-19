@@ -27,7 +27,7 @@ from sklearn.mixture import GaussianMixture, BayesianGaussianMixture
 from sklearn.multioutput import MultiOutputClassifier
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
 from sklearn.pipeline import Pipeline
-from sklearn.svm import LinearSVC, NuSVC, SVC
+from sklearn.svm import LinearSVC, NuSVC, OneClassSVM, SVC
 
 try:
     from sklearn.compose import ColumnTransformer
@@ -47,6 +47,7 @@ except ImportError:
 from ._supported_operators import _get_sklearn_operator_name, cluster_list, outlier_list
 from ._supported_operators import sklearn_classifier_list, sklearn_operator_name_map
 from .common._container import SklearnModelContainerNode
+from .common import _registration
 from .common._registration import _converter_pool, _shape_calculator_pool
 from .common._topology import Topology, Variable
 from .common.data_types import (
@@ -60,7 +61,6 @@ from .common.data_types import (
     guess_tensor_type,
 )
 from .common.utils import get_column_indices
-from .common.utils_checking import check_signature
 from .common.utils_classifier import get_label_classes
 from .common.utils_sklearn import _process_options
 from .sklapi import CastTransformer
@@ -198,7 +198,7 @@ def _parse_sklearn_simple_model(scope, model, inputs, custom_parsers=None, alias
         this_operator.outputs.append(label_variable)
         this_operator.outputs.append(score_tensor_variable)
 
-    elif type(model) in {IsolationForest, LocalOutlierFactor}:
+    elif type(model) in {IsolationForest, LocalOutlierFactor, OneClassSVM}:
         label_variable = scope.declare_local_variable("label", Int64TensorType())
         score_tensor_variable = scope.declare_local_variable(
             "scores", guess_tensor_type(inputs[0].type)
@@ -273,6 +273,10 @@ def _parse_sklearn_simple_model(scope, model, inputs, custom_parsers=None, alias
                 out_names = None
             this_operator.feature_names_out_ = out_names
         input_type = guess_tensor_type(inputs[0].type)
+        if alias == "SklearnKBinsDiscretizer" and model.dtype is not None:
+            input_type = (
+                DoubleTensorType() if model.dtype == np.float64 else FloatTensorType()
+            )
         variable = scope.declare_local_variable("variable", input_type)
         this_operator.outputs.append(variable)
 
@@ -375,6 +379,10 @@ def _parse_sklearn_column_transformer(scope, model, inputs, custom_parsers=None)
             )
         elif isinstance(column_indices, (int, str)):
             column_indices = [column_indices]
+        elif all(isinstance(i, (bool, np.bool_)) for i in column_indices):
+            column_indices = [
+                i for i, selected in enumerate(column_indices) if selected
+            ]
         names = get_column_indices(column_indices, inputs, multiple=True)
 
         # Skip transforms which apply to no columns at all
@@ -955,9 +963,10 @@ def update_registered_parser(model, parser_fct):
         :func:`parse_sklearn_submodel
         <skl2onnx.parse_sklearn_submodel>`.
     """
-    check_signature(parser_fct, _parse_sklearn_classifier)
-    sklearn_parsers_map[model] = parser_fct
+    _registration.register_parser(model, parser_fct)
 
 
 # registered parsers
-sklearn_parsers_map = build_sklearn_parsers_map()
+_registration._default_classifier_parser = _parse_sklearn_classifier
+sklearn_parsers_map = _registration._parser_pool
+sklearn_parsers_map.update(build_sklearn_parsers_map())

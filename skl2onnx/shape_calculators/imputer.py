@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from ..common.utils_sklearn import imputer_feature_indices
 from ..common._registration import register_shape_calculator
 from ..common.data_types import (
     FloatTensorType,
@@ -42,6 +43,10 @@ def calculate_sklearn_imputer_output_shapes(operator):
             )
 
     N = operator.inputs[0].get_first_dimension()
+    if operator.type in {"SklearnSimpleImputer", "SklearnImputer"}:
+        output.type.shape = [N, len(imputer_feature_indices(operator.raw_operator))]
+        return
+
     C = 0
     for variable in operator.inputs:
         if variable.type.shape[1] is not None:

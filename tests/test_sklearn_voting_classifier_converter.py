@@ -8,7 +8,7 @@ import numpy
 import pandas
 from sklearn import __version__ as sklver
 from sklearn.base import BaseEstimator, TransformerMixin
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import VotingClassifier
 from sklearn.preprocessing import OrdinalEncoder
@@ -76,6 +76,34 @@ class TestVotingClassifierConverter(unittest.TestCase):
         dump_data_and_model(
             Xd.astype(numpy.float32), model, model_onnx, basename="CustomTransformerMul"
         )
+
+    @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
+    def test_hard_vote_uses_member_prediction(self):
+        model = VotingClassifier(
+            estimators=[("sgd", SGDClassifier(loss="modified_huber", random_state=0))],
+            voting="hard",
+            flatten_transform=False,
+        )
+        model.fit(
+            numpy.arange(6, dtype=numpy.float32).reshape(-1, 1),
+            [10, 10, 20, 20, 30, 30],
+        )
+        member = model.estimators_[0]
+        member.coef_ = numpy.array([[1], [2], [-1]], dtype=numpy.float32)
+        member.intercept_ = numpy.zeros(3, dtype=numpy.float32)
+        X = numpy.array([[1], [-1]], dtype=numpy.float32)
+        # The first two scores both clip to 1 for the first sample.
+        self.assertEqual(member.predict_proba(X)[0].argmax(), 0)
+        self.assertEqual(member.predict(X)[0], 1)
+        converted = to_onnx(
+            model, X, options={id(model): {"zipmap": False}}, target_opset=TARGET_OPSET
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, votes = session.run(None, {"X": X})
+        numpy.testing.assert_array_equal(labels, model.predict(X))
+        numpy.testing.assert_array_equal(votes, [[0, 1, 0], [0, 0, 1]])
 
     @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
     def test_voting_hard_binary(self):
@@ -258,12 +286,48 @@ class TestVotingClassifierConverter(unittest.TestCase):
             model, suffix="WeightsListDropSoft", target_opset=TARGET_OPSET
         )
 
+    def test_voting_default_flatten_transform(self):
+        # flatten_transform=True is the scikit-learn default and only
+        # changes transform(), so predict and predict_proba still match
+        rng = numpy.random.RandomState(0)
+        X = rng.randn(200, 4).astype(numpy.float32)
+        for n_classes in [2, 3]:
+            y = numpy.digitize(X[:, 0], numpy.linspace(-1, 1, n_classes - 1))
+            for voting in ["hard", "soft"]:
+                if voting == "hard" and TARGET_OPSET < 9:
+                    continue
+                with self.subTest(n_classes=n_classes, voting=voting):
+                    model = VotingClassifier(
+                        voting=voting,
+                        estimators=[
+                            ("lr", LogisticRegression()),
+                            ("dt", DecisionTreeClassifier(max_depth=3)),
+                        ],
+                    ).fit(X, y)
+                    self.assertTrue(model.flatten_transform)
+                    onx = to_onnx(
+                        model,
+                        X[:1],
+                        options={"zipmap": False},
+                        target_opset=TARGET_OPSET,
+                    )
+                    sess = InferenceSession(
+                        onx.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    label, proba = sess.run(None, {"X": X})
+                    numpy.testing.assert_array_equal(model.predict(X), label)
+                    if voting == "soft":
+                        numpy.testing.assert_allclose(
+                            model.predict_proba(X), proba, atol=1e-5
+                        )
+
     @unittest.skipIf(
         pv.Version(sklver) < pv.Version("1.1.0"),
         reason="need more recent version of scikit-learn",
     )
     def test_voting_classifier_one_more_input(self):
-        csv_x = dedent("""
+        csv_x = dedent(
+            """
         checking_status,duration,credit_history,purpose,credit_amount,savings_status,###
         employment,installment_commitment,personal_status,other_parties,residence_since,###
         property_magnitude,age,other_payment_plans,housing,existing_credits,job,###
@@ -292,7 +356,8 @@ class TestVotingClassifierConverter(unittest.TestCase):
         real estate,61,none,own,1,unskilled resident,1,none,yes
         0<=X<200,30,critical/other existing credit,new car,5234.0,<100,unemployed,4,###
         male mar/wid,none,2,car,28,none,own,2,high qualif/self emp/mgmt,1,none,yes
-        """.replace("###\n        ", ""))
+        """.replace("###\n        ", "")
+        )
 
         X = pandas.read_csv(StringIO(csv_x))
         self.assertEqual(X.shape, (10, 20))

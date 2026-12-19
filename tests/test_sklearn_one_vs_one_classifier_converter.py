@@ -22,6 +22,33 @@ ort_version = ".".join(ort_version.split(".")[:2])
 
 
 class TestOneVsOneClassifierConverter(unittest.TestCase):
+    def test_ovo_original_labels(self):
+        X, y = load_iris(return_X_y=True)
+        X = X.astype(np.float32)
+        for classes in (
+            [3, 5, 8],
+            np.array([3, 5, 8], dtype=np.uint8),
+            ["low", "middle", "top"],
+        ):
+            with self.subTest(classes=classes):
+                model = OneVsOneClassifier(LogisticRegression()).fit(
+                    X, np.asarray(classes)[y]
+                )
+                graph = convert_sklearn(
+                    model,
+                    initial_types=[("X", FloatTensorType([None, 4]))],
+                    options={id(model): {"zipmap": False}},
+                    target_opset=TARGET_OPSET,
+                )
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                labels, scores = session.run(None, {"X": X})
+                np.testing.assert_array_equal(labels, model.predict(X))
+                np.testing.assert_allclose(
+                    scores, model.decision_function(X), atol=1e-5
+                )
+
     def test_one_vs_one_classifier_converter_linearsvc(self):
         X, y = load_iris(return_X_y=True)
         X_train, X_test, y_train, y_test = train_test_split(

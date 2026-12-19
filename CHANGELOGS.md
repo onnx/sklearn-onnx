@@ -1,12 +1,73 @@
 # Change Logs
 
-## 1.21.0
+## 1.22.0
 
 * Fix PowerTransformer conversion and ONNX Runtime execution with float64 inputs
   [#1296](https://github.com/onnx/sklearn-onnx/issues/1296)
+* Test and declare Python 3.14 support
+  [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
+* Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
+  (or a numpy scalar) instead of raising "Unsupported proposed value"
+  [#1332](https://github.com/onnx/sklearn-onnx/pull/1332).
+* IsolationForest: the graph node count no longer grows with the number of trees
+  (one TreeEnsembleRegressor from `ai.onnx.ml` opset 1 for the whole forest),
+  scores are computed in float64 so labels match scikit-learn when the decision is
+  0, and `max_features < 1.0`, double and integer inputs are supported; the
+  converter now requires opset 7 or later for the main domain
+  [#1128](https://github.com/onnx/sklearn-onnx/issues/1128). With
+  `target_opset={"": 21, "ai.onnx.ml": 5}` (onnxruntime 1.21 or later), it uses
+  `TreeEnsemble` and computes labels exactly as scikit-learn does; `ai.onnx.ml`
+  opset 5 can now be requested explicitly
+  [#1304](https://github.com/onnx/sklearn-onnx/pull/1304).
+
+## 1.21.0
+
+* Require Python 3.10 or later; Python 3.8 and 3.9 are no longer supported
+  [#1298](https://github.com/onnx/sklearn-onnx/pull/1298).
+* Preserve double bin boundaries and output types in KBinsDiscretizer
+  [#1314](https://github.com/onnx/sklearn-onnx/pull/1314), and distinct double
+  categories and fitted missing values in OrdinalEncoder
+  [#1313](https://github.com/onnx/sklearn-onnx/pull/1313).
+* Fix multi-output decision trees to preserve fractional probabilities and
+  float32 split boundaries [#1334](https://github.com/onnx/sklearn-onnx/pull/1334),
+  [#1340](https://github.com/onnx/sklearn-onnx/pull/1340).
+* Support MLPRegressor with Poisson loss [#1335](https://github.com/onnx/sklearn-onnx/pull/1335),
+  and fix the final knot in degree-zero spline conversion
+  [#1336](https://github.com/onnx/sklearn-onnx/pull/1336).
+* Preserve multiclass SVC tie-breaking [#1338](https://github.com/onnx/sklearn-onnx/pull/1338),
+  binary LinearDiscriminantAnalysis probabilities [#1341](https://github.com/onnx/sklearn-onnx/pull/1341),
+  and binary StackingClassifier score columns [#1339](https://github.com/onnx/sklearn-onnx/pull/1339).
+* Preserve LabelBinarizer integer indicator values [#1311](https://github.com/onnx/sklearn-onnx/pull/1311),
+  Binarizer double threshold equality [#1307](https://github.com/onnx/sklearn-onnx/pull/1307),
+  and PolynomialFeatures product precision and bias dtype [#1316](https://github.com/onnx/sklearn-onnx/pull/1316).
+* Preserve missing observations in PowerTransformer outputs
+  [#1317](https://github.com/onnx/sklearn-onnx/pull/1317).
+* Fix DummyClassifier majority selection [#1309](https://github.com/onnx/sklearn-onnx/pull/1309),
+  small nonzero Normalizer rows [#1310](https://github.com/onnx/sklearn-onnx/pull/1310),
+  single-column selection [#1325](https://github.com/onnx/sklearn-onnx/pull/1325),
+  and empty training features in SimpleImputer [#1329](https://github.com/onnx/sklearn-onnx/pull/1329).
+* Fix optimized Matérn kernel distances [#1326](https://github.com/onnx/sklearn-onnx/pull/1326),
+  hard bagging votes [#1327](https://github.com/onnx/sklearn-onnx/pull/1327),
+  SGDOneClassSVM zero-score labels [#1308](https://github.com/onnx/sklearn-onnx/pull/1308),
+  and OneVsOneClassifier label mapping [#1328](https://github.com/onnx/sklearn-onnx/pull/1328).
+* Add `score_samples` support for OneClassSVM [#1323](https://github.com/onnx/sklearn-onnx/pull/1323).
+* Preserve learned missing-value routing in tree converters
+  [#1254](https://github.com/onnx/sklearn-onnx/pull/1254), fix GaussianProcessRegressor
+  standard deviations with one-dimensional targets [#1252](https://github.com/onnx/sklearn-onnx/pull/1252),
+  and propagate pipeline `raw_scores` options [#1247](https://github.com/onnx/sklearn-onnx/pull/1247).
+* Remove cyclic dependencies between converter and parser registration and between
+  algebra operators and their generated subclasses, preserving existing APIs.
+* Fix ColumnTransformer boolean column masks, including remainder columns
+* Make PassiveAggressiveClassifier and PassiveAggressiveRegressor optional so that
+  skl2onnx still imports with scikit-learn 1.10, which removes them
+  [#1286](https://github.com/onnx/sklearn-onnx/issues/1286)
 * Fix KNNImputer conversion failing at inference when a row has only missing values
+* Fix OrdinalEncoder infrequent category mappings for multiple features in one
+  input tensor
 * Preserve reordered and repeated columns when a ColumnTransformer selects as many
   columns as its input width [#1281](https://github.com/onnx/sklearn-onnx/issues/1281)
+* Preserve signed int64 class labels when converting classifiers with an explicit
+  class lookup, including LogisticRegression with double inputs
 * Fix HistGradientBoostingRegressor conversion with `loss='poisson'` or `loss='gamma'`:
   the converted model returned the raw prediction instead of applying the exponential link
 * Fix Normalizer conversion for `norm='max'` (scikit-learn divides by the maximum
@@ -16,6 +77,8 @@
   [#1267](https://github.com/onnx/sklearn-onnx/issues/1267)
 * Fix VotingClassifier and VotingRegressor conversion when `weights` is a list
   or an estimator is set to `'drop'`
+* Convert VotingClassifier with `flatten_transform=True`, the scikit-learn default
+  [#867](https://github.com/onnx/sklearn-onnx/issues/867)
 * QuadraticDiscriminantAnalysis: the label output is 1D (shape `(N,)`) like `predict`,
   it was `(1, N)`
 * SGDClassifier with `loss='modified_huber'`: the multiclass label follows the

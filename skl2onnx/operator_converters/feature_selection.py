@@ -2,6 +2,7 @@
 
 
 from ..proto import onnx_proto
+from ..common.data_types import BooleanTensorType
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
@@ -20,24 +21,29 @@ def convert_sklearn_feature_selection(
             "".format(op.__class__.__name__)
         )
     output_name = operator.outputs[0].full_name
-    if index.any():
-        column_indices_name = scope.get_unique_variable_name("column_indices")
+    column_indices_name = scope.get_unique_variable_name("column_indices")
 
-        container.add_initializer(
-            column_indices_name, onnx_proto.TensorProto.INT64, [len(index)], index
-        )
+    container.add_initializer(
+        column_indices_name, onnx_proto.TensorProto.INT64, [len(index)], index
+    )
 
+    if isinstance(operator.inputs[0].type, BooleanTensorType):
+        # ArrayFeatureExtractor does not accept boolean tensors.
         container.add_node(
-            "ArrayFeatureExtractor",
+            "Gather",
             [operator.inputs[0].full_name, column_indices_name],
             output_name,
-            op_domain="ai.onnx.ml",
-            name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
+            axis=1,
         )
-    else:
-        container.add_node(
-            "ConstantOfShape", operator.inputs[0].full_name, output_name, op_version=9
-        )
+        return
+
+    container.add_node(
+        "ArrayFeatureExtractor",
+        [operator.inputs[0].full_name, column_indices_name],
+        output_name,
+        op_domain="ai.onnx.ml",
+        name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
+    )
 
 
 register_converter("SklearnGenericUnivariateSelect", convert_sklearn_feature_selection)

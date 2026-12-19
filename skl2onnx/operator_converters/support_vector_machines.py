@@ -4,7 +4,7 @@ import numbers
 import numpy as np
 from scipy.sparse import isspmatrix
 from sklearn.svm import SVC, NuSVC, SVR, NuSVR, OneClassSVM
-from ..common._apply_operation import apply_cast, apply_less
+from ..common._apply_operation import apply_add, apply_cast, apply_less
 from ..common.data_types import BooleanTensorType, Int64TensorType, guess_proto_type
 from ..common._registration import register_converter
 from ..proto import onnx_proto
@@ -28,6 +28,9 @@ def convert_sklearn_svm_regressor(
     generated/sklearn.svm.NuSVR.html>`_,
     `OneClassSVM <https://scikit-learn.org/stable/
     modules/generated/sklearn.svm.OneClassSVM.html>`_.
+    For OneClassSVM, the ``score_samples=True`` converter option adds
+    the unshifted sample scores after the labels and decision function.
+
     The converted model in ONNX produces the same results as the
     original model except when probability=False:
     *onnxruntime* and *scikit-learn* do not return the same raw
@@ -126,6 +129,13 @@ def convert_sklearn_svm_regressor(
         svm_out = operator.output_full_names[1]
         apply_cast(scope, svm_out0, svm_out, container, to=proto_dtype)
 
+        if len(operator.outputs) == 3:
+            offset = scope.get_unique_variable_name("offset")
+            container.add_initializer(offset, proto_dtype, [1], op.offset_)
+            apply_add(
+                scope, [svm_out, offset], operator.output_full_names[2], container
+            )
+
         pred = scope.get_unique_variable_name("float_prediction")
         container.add_node("Sign", svm_out, pred, op_version=9)
         apply_cast(
@@ -137,8 +147,9 @@ def convert_sklearn_svm_regressor(
         )
     else:
         raise ValueError(
-            "Unknown support vector machine model type found "
-            "'{0}'.".format(operator.type)
+            "Unknown support vector machine model type found '{0}'.".format(
+                operator.type
+            )
         )
 
 
@@ -210,6 +221,11 @@ def convert_sklearn_svm_classifier(
 
     options = container.get_options(op, dict(raw_scores=False))
     use_raw_scores = options["raw_scores"]
+    break_ties = (
+        getattr(op, "break_ties", False)
+        and getattr(op, "decision_function_shape", None) == "ovr"
+        and len(op.classes_) > 2
+    )
 
     if operator.type in ["SklearnSVC", "SklearnNuSVC"] or isinstance(op, (SVC, NuSVC)):
         if not use_raw_scores and len(op.probA_) > 0:
@@ -234,7 +250,11 @@ def convert_sklearn_svm_classifier(
         svm_attrs["post_transform"] = "NONE"
         svm_attrs["vectors_per_class"] = op.n_support_.tolist()
 
-        label_name = operator.outputs[0].full_name
+        label_name = (
+            scope.get_unique_variable_name("svm_vote_label")
+            if break_ties
+            else operator.outputs[0].full_name
+        )
         probability_tensor_name = output_name
 
         if all(isinstance(i, (numbers.Real, bool, np.bool_)) for i in op.classes_):
@@ -256,6 +276,27 @@ def convert_sklearn_svm_classifier(
             **svm_attrs,
         )
         apply_cast(scope, svm_out, probability_tensor_name, container, to=proto_dtype)
+        if break_ties and not handles_ovr:
+            # Calibrated probabilities and confidence-based labels need different
+            # SVM scores. Obtain the pairwise margins from an uncalibrated node.
+            margin_attrs = {
+                key: value
+                for key, value in svm_attrs.items()
+                if key not in ("prob_a", "prob_b", "name")
+            }
+            margin_attrs["name"] = scope.get_unique_operator_name("SVMMargins")
+            margin_label = scope.get_unique_variable_name("svm_margin_label")
+            margins = scope.get_unique_variable_name("svm_margins")
+            container.add_node(
+                op_type,
+                operator.inputs[0].full_name,
+                [margin_label, margins],
+                op_domain=op_domain,
+                op_version=op_version,
+                **margin_attrs,
+            )
+            output_name = scope.get_unique_variable_name("before_ovr")
+            apply_cast(scope, margins, output_name, container, to=proto_dtype)
         if len(op.classes_) == 2 and use_raw_scores:
             minus_one = scope.get_unique_variable_name("minus_one")
             container.add_initializer(minus_one, proto_dtype, [], [-1])
@@ -267,14 +308,15 @@ def convert_sklearn_svm_classifier(
             )
     else:
         raise ValueError(
-            "Unknown support vector machine model type found "
-            "'{0}'.".format(operator.type)
+            "Unknown support vector machine model type found '{0}'.".format(
+                operator.type
+            )
         )
 
     if (
         hasattr(op, "decision_function_shape")
         and op.decision_function_shape == "ovr"
-        and handles_ovr
+        and (handles_ovr or break_ties)
         and len(op.classes_) > 2
     ):
         # Applies _ovr_decision_function.
@@ -325,11 +367,34 @@ def convert_sklearn_svm_classifier(
         ovr_name = scope.declare_local_variable("ovr_output", cl_type())
         this_operator.outputs.append(ovr_name)
 
-        output_name = operator.outputs[1].full_name
-        container.add_node("Identity", [ovr_name.onnx_name], [output_name])
+        if handles_ovr:
+            container.add_node(
+                "Identity", [ovr_name.onnx_name], [operator.outputs[1].full_name]
+            )
+
+        if break_ties:
+            classes = scope.get_unique_variable_name("svm_classes")
+            if "classlabels_ints" in svm_attrs:
+                class_type = onnx_proto.TensorProto.INT64
+                values = svm_attrs["classlabels_ints"]
+            else:
+                class_type = onnx_proto.TensorProto.STRING
+                values = [
+                    label.encode("utf-8") for label in svm_attrs["classlabels_strings"]
+                ]
+            container.add_initializer(classes, class_type, [len(values)], values)
+            winner = scope.get_unique_variable_name("svm_ovr_winner")
+            container.add_node("ArgMax", ovr_name.onnx_name, winner, axis=1, keepdims=0)
+            container.add_node(
+                "Gather", [classes, winner], operator.outputs[0].full_name, axis=0
+            )
 
 
-register_converter("SklearnOneClassSVM", convert_sklearn_svm_regressor)
+register_converter(
+    "SklearnOneClassSVM",
+    convert_sklearn_svm_regressor,
+    options={"score_samples": [True, False]},
+)
 register_converter(
     "SklearnSVC",
     convert_sklearn_svm_classifier,

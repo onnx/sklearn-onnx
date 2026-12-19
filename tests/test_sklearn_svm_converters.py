@@ -8,7 +8,9 @@ import unittest
 import packaging.version as pv
 import numpy
 from numpy.testing import assert_almost_equal
-from sklearn.datasets import load_iris
+from sklearn.datasets import load_digits, load_iris
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC, SVR, NuSVC, NuSVR, OneClassSVM, LinearSVC
 
 from skl2onnx import convert_sklearn
@@ -30,6 +32,46 @@ ort_version = ort_version.split("+")[0]
 
 
 class TestSklearnSVM(unittest.TestCase):
+    def test_multiclass_svc_break_ties(self):
+        X, y = load_digits(return_X_y=True)
+        train, query, y_train, _ = train_test_split(
+            X, y, test_size=0.4, random_state=0, stratify=y
+        )
+        scaler = StandardScaler().fit(train)
+        train = scaler.transform(train).astype(numpy.float32)
+        query = scaler.transform(query).astype(numpy.float32)
+        for probability, labels in (
+            (False, 3 * y_train + 10),
+            (True, numpy.asarray([f"digit-{digit}" for digit in y_train])),
+        ):
+            with self.subTest(probability=probability):
+                model = SVC(
+                    kernel="linear", C=0.2, probability=probability, random_state=0
+                ).fit(train, labels)
+                by_vote = model.predict(query)
+                model.set_params(break_ties=True)
+                expected = model.predict(query)
+                self.assertTrue(numpy.any(expected != by_vote))
+                graph = convert_sklearn(
+                    model,
+                    initial_types=[("X", FloatTensorType([None, X.shape[1]]))],
+                    target_opset=TARGET_OPSET,
+                    options={"zipmap": False},
+                )
+                session = InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                actual, scores = session.run(None, {"X": query})
+                numpy.testing.assert_array_equal(actual, expected)
+                expected_scores = (
+                    model.predict_proba(query)
+                    if probability
+                    else model.decision_function(query)
+                )
+                numpy.testing.assert_allclose(
+                    scores, expected_scores, rtol=1e-4, atol=1e-5
+                )
+
     def _fit_binary_classification(self, model):
         iris = load_iris()
         X = iris.data[:, :3]
@@ -351,7 +393,7 @@ class TestSklearnSVM(unittest.TestCase):
     )
     def test_convert_svc_multi_pfalse_4_break_ties(self):
         model, X = self._fit_multi_classification(
-            SVC(probability=True, break_ties=True), 4
+            SVC(probability=False, break_ties=True), 4
         )
         model_onnx = convert_sklearn(
             model,
@@ -501,6 +543,28 @@ class TestSklearnSVM(unittest.TestCase):
             target_opset=TARGET_OPSET,
         )
         dump_data_and_model(X, model, model_onnx, basename="SklearnBinOneClassSVM")
+
+    @unittest.skipIf(TARGET_OPSET < 9, reason="operator sign available since opset 9")
+    def test_oneclasssvm_score_samples(self):
+        model, X = self._fit_one_class_svm(OneClassSVM())
+        converted = convert_sklearn(
+            model,
+            initial_types=[("input", FloatTensorType([None, X.shape[1]]))],
+            options={id(model): {"score_samples": True}},
+            target_opset=TARGET_OPSET,
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        self.assertEqual(
+            [out.name for out in session.get_outputs()],
+            ["label", "scores", "score_samples"],
+        )
+        labels, decisions, samples = session.run(None, {"input": X})
+        self.assertEqual(samples.shape, (len(X), 1))
+        assert_almost_equal(labels.ravel(), model.predict(X))
+        assert_almost_equal(decisions.ravel(), model.decision_function(X), decimal=4)
+        assert_almost_equal(samples.ravel(), model.score_samples(X), decimal=4)
 
     def test_model_linear_svc_binary_class(self):
         model, X = self._fit_binary_classification(LinearSVC(max_iter=10000))

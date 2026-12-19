@@ -11,7 +11,6 @@ from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import (
     LogisticRegression,
     LogisticRegressionCV,
-    PassiveAggressiveClassifier,
     Perceptron,
     RidgeClassifier,
     RidgeClassifierCV,
@@ -40,7 +39,6 @@ from sklearn.linear_model import (
     MultiTaskLassoCV,
     OrthogonalMatchingPursuit,
     OrthogonalMatchingPursuitCV,
-    PassiveAggressiveRegressor,
     RANSACRegressor,
     Ridge,
     RidgeCV,
@@ -48,6 +46,15 @@ from sklearn.linear_model import (
     TheilSenRegressor,
 )
 
+try:
+    from sklearn.linear_model import (
+        PassiveAggressiveClassifier,
+        PassiveAggressiveRegressor,
+    )
+except ImportError:
+    # deprecated in sklearn 1.8, removed in 1.10
+    PassiveAggressiveClassifier = None
+    PassiveAggressiveRegressor = None
 try:
     from sklearn.linear_model import GammaRegressor
 except ImportError:
@@ -609,23 +616,27 @@ def update_registered_converter(
         and alias != sklearn_operator_name_map[model]
     ):
         warnings.warn(
-            "Model '{0}' was already registered under alias "
-            "'{1}'.".format(model, sklearn_operator_name_map[model]),
+            "Model '{0}' was already registered under alias '{1}'.".format(
+                model, sklearn_operator_name_map[model]
+            ),
             stacklevel=0,
         )
     sklearn_operator_name_map[model] = alias
     register_converter(alias, convert_fct, overwrite=overwrite, options=options)
     register_shape_calculator(alias, shape_fct, overwrite=overwrite)
     if parser is not None:
-        from ._parse import update_registered_parser
+        from .common._registration import register_parser
 
-        update_registered_parser(model, parser)
+        register_parser(model, parser)
     elif options is not None and (
         "zipmap" in options or "output_class_labels" in options
     ):
-        from ._parse import _parse_sklearn_classifier, update_registered_parser
+        from .common._registration import (
+            get_default_classifier_parser,
+            register_parser,
+        )
 
-        update_registered_parser(model, _parse_sklearn_classifier)
+        register_parser(model, get_default_classifier_parser())
 
 
 def _get_sklearn_operator_name(model_type):

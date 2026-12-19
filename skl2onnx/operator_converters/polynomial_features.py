@@ -31,78 +31,52 @@ def convert_sklearn_polynomial_features(
             n_features, op.degree, op.interaction_only, op.include_bias
         )
 
-    unit_name = None
-    last_feat = None
-    for i, comb in enumerate(combinations):
-        if len(comb) == 0:
-            unit_name = scope.get_unique_variable_name("unit")
-            transformed_columns[i] = unit_name
-        else:
-            comb_name = scope.get_unique_variable_name("comb")
-            col_name = scope.get_unique_variable_name("col")
-            prod_name = scope.get_unique_variable_name("prod")
-
-            container.add_initializer(
-                comb_name, onnx_proto.TensorProto.INT64, [len(comb)], list(comb)
-            )
-
-            container.add_node(
-                "ArrayFeatureExtractor",
-                [operator.inputs[0].full_name, comb_name],
-                col_name,
-                name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
-                op_domain="ai.onnx.ml",
-            )
-            reduce_prod_input = col_name
-            if (
-                operator.inputs[0].type._get_element_onnx_type()
-                == onnx_proto.TensorProto.INT64
-            ):
-                float_col_name = scope.get_unique_variable_name("col")
-
-                apply_cast(
-                    scope,
-                    col_name,
-                    float_col_name,
-                    container,
-                    to=onnx_proto.TensorProto.FLOAT,
-                )
-                reduce_prod_input = float_col_name
-
-            if container.target_opset >= 18:
-                axis_name = scope.get_unique_variable_name("axis")
-                container.add_initializer(
-                    axis_name, onnx_proto.TensorProto.INT64, [1], [1]
-                )
-                container.add_node(
-                    "ReduceProd",
-                    [reduce_prod_input, axis_name],
-                    prod_name,
-                    name=scope.get_unique_operator_name("ReduceProd"),
-                )
-            else:
-                container.add_node(
-                    "ReduceProd",
-                    reduce_prod_input,
-                    prod_name,
-                    axes=[1],
-                    name=scope.get_unique_operator_name("ReduceProd"),
-                )
-            transformed_columns[i] = prod_name
-            last_feat = prod_name
-
-    if unit_name is not None:
-        shape_name = scope.get_unique_variable_name("shape")
-        container.add_node("Shape", last_feat, shape_name)
-        container.add_node(
-            "ConstantOfShape",
-            shape_name,
-            unit_name,
-            value=make_tensor("ONE", TensorProto.FLOAT, [1], [1.0]),
-            op_version=9,
+    input_type = operator.inputs[0].type._get_element_onnx_type()
+    product_type = TensorProto.DOUBLE if input_type == TensorProto.INT64 else input_type
+    input_name = operator.inputs[0].full_name
+    if input_type != product_type:
+        input_name = scope.get_unique_variable_name("wide_input")
+        apply_cast(
+            scope, operator.inputs[0].full_name, input_name, container, to=product_type
         )
 
-    if operator.inputs[0].type._get_element_onnx_type() == onnx_proto.TensorProto.INT64:
+    # Build each monomial from its prefix. Mul supports double precision on
+    # runtimes that do not provide a double ReduceProd kernel.
+    columns = []
+    for feature in range(n_features):
+        index = scope.get_unique_variable_name("index")
+        container.add_initializer(index, TensorProto.INT64, [1], [feature])
+        column = scope.get_unique_variable_name("column")
+        container.add_node("Gather", [input_name, index], column, axis=1)
+        columns.append(column)
+
+    products = {(i,): column for i, column in enumerate(columns)}
+    for i, comb in enumerate(combinations):
+        if not comb:
+            shape = scope.get_unique_variable_name("shape")
+            unit = scope.get_unique_variable_name("unit")
+            container.add_node("Shape", columns[0], shape)
+            container.add_node(
+                "ConstantOfShape",
+                shape,
+                unit,
+                value=make_tensor("ONE", product_type, [1], [1.0]),
+                op_version=9,
+            )
+            transformed_columns[i] = unit
+            continue
+
+        for length in range(2, len(comb) + 1):
+            prefix = comb[:length]
+            if prefix not in products:
+                product = scope.get_unique_variable_name("prod")
+                container.add_node(
+                    "Mul", [products[prefix[:-1]], columns[prefix[-1]]], product
+                )
+                products[prefix] = product
+        transformed_columns[i] = products[comb]
+
+    if input_type == TensorProto.INT64:
         concat_result_name = scope.get_unique_variable_name("concat_result")
 
         apply_concat(

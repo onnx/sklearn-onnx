@@ -46,6 +46,59 @@ def max_categories_support():
 
 
 class TestSklearnOrdinalEncoderConverter(unittest.TestCase):
+    def test_boolean_categories(self):
+        data = np.array([[False, True], [True, False], [False, False]])
+        for columns in (1, 2):
+            with self.subTest(columns=columns):
+                x = data[:, :columns]
+                encoder = OrdinalEncoder(
+                    handle_unknown="use_encoded_value", unknown_value=-1, dtype=np.int64
+                ).fit(x[:1])
+                graph = to_onnx(encoder, x[:1], target_opset=TARGET_OPSET)
+                sess = onnxruntime.InferenceSession(
+                    graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                result = sess.run(None, {"X": x})[0]
+                np.testing.assert_array_equal(result, encoder.transform(x))
+
+    def test_exported_double_categories_and_missing(self):
+        from skl2onnx import to_onnx
+        from test_utils import InferenceSessionEx
+
+        train = np.array([[1], [1 + 2**-30], [np.nan]], np.float64)
+        x = np.array([[1], [1 + 2**-30], [1 + 2**-31], [np.nan]], np.float64)
+        model = OrdinalEncoder(
+            handle_unknown="use_encoded_value", unknown_value=-1
+        ).fit(train)
+        graph = to_onnx(model, train[:1], target_opset=11)
+        result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
+        np.testing.assert_allclose(result, model.transform(x), equal_nan=True)
+
+    def test_double_lookup_uses_per_row_intermediates(self):
+        from onnx import shape_inference
+        from skl2onnx.common.data_types import DoubleTensorType
+        from test_utils import InferenceSessionEx
+
+        keys = 1 + np.arange(257, dtype=np.float64) * 2**-40
+        x = np.array([keys[-1], keys[0], keys[17], 0, 2, 1 + 2**-41, np.nan]).reshape(
+            -1, 1
+        )
+        model = OrdinalEncoder(
+            handle_unknown="use_encoded_value", unknown_value=-1
+        ).fit(keys.reshape(-1, 1))
+        graph = to_onnx(
+            model,
+            initial_types=[("X", DoubleTensorType(list(x.shape)))],
+            target_opset=11,
+        )
+        inferred = shape_inference.infer_shapes(graph)
+        for value in inferred.graph.value_info:
+            dims = [d.dim_value for d in value.type.tensor_type.shape.dim]
+            if dims and dims[0] == len(x):
+                self.assertLessEqual(np.prod(dims[1:]), 1, value.name)
+        result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[0]
+        np.testing.assert_array_equal(result, model.transform(x))
+
     @unittest.skipIf(
         not ordinal_encoder_support(),
         reason="OrdinalEncoder was not available before 0.20",
@@ -535,6 +588,37 @@ class TestSklearnOrdinalEncoderConverter(unittest.TestCase):
         # Test with test data
         got_test = sess.run(None, {"input": test_data})
         assert_almost_equal(expected_test.reshape(-1), got_test[0].reshape(-1))
+
+    @unittest.skipIf(
+        not max_categories_support(),
+        reason="OrdinalEncoder supports max_categories and min_frequency since 1.3",
+    )
+    def test_model_ordinal_encoder_infrequent_categories_per_feature(self):
+        data = np.array(
+            [["a", "a"], ["a", "b"], ["b", "b"], ["c", "b"], ["c", "c"]],
+            dtype=np.object_,
+        )
+        test_data = np.array([[a, b] for a in "abc" for b in "abc"], dtype=np.object_)
+        # The two columns have different infrequent category mappings.
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        for params in ({"min_frequency": 2}, {"max_categories": 2}):
+            with self.subTest(**params):
+                model = OrdinalEncoder(**params).fit(data)
+                model_onnx = convert_sklearn(
+                    model,
+                    "scikit-learn ordinal encoder",
+                    [("input", StringTensorType([None, 2]))],
+                    target_opset=TARGET_OPSET,
+                )
+                sess = onnxruntime.InferenceSession(
+                    model_onnx.SerializeToString(),
+                    options,
+                    providers=["CPUExecutionProvider"],
+                )
+                got = sess.run(None, {"input": test_data})[0]
+                np.testing.assert_array_equal(model.transform(test_data), got)
 
 
 if __name__ == "__main__":

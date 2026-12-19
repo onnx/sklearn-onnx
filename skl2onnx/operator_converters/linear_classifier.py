@@ -3,6 +3,7 @@
 
 import numbers
 import numpy as np
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.linear_model import (
     LogisticRegression,
     RidgeClassifier,
@@ -117,6 +118,10 @@ def convert_sklearn_linear_classifier(
             )
             else "SOFTMAX"
         )
+    elif isinstance(op, LinearDiscriminantAnalysis) and number_of_classes == 2:
+        # The two columns contain opposite margins. Binary LDA applies the
+        # sigmoid to the margin, while softmax over both columns doubles it.
+        classifier_attrs["post_transform"] = "LOGISTIC"
     else:
         classifier_attrs["post_transform"] = (
             "LOGISTIC" if multi_class > 2 else "SOFTMAX"

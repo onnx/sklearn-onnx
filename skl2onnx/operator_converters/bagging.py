@@ -144,7 +144,7 @@ def _calculate_proba(scope, operator, container, model):
             )
         else:
             axis_name = scope.get_unique_variable_name("axis")
-            container.add_initializer(axis_name, onnx_proto.TensorProto.INT64, [1], [1])
+            container.add_initializer(axis_name, onnx_proto.TensorProto.INT64, [1], [0])
             container.add_node(
                 "ReduceSum",
                 [cast_output_name, axis_name],

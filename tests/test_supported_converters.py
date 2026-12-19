@@ -4,7 +4,11 @@
 Tests scikit-learn's binarizer converter.
 """
 
+import subprocess
+import sys
+import textwrap
 import unittest
+from unittest.mock import patch
 import numpy as np
 from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.linear_model import LogisticRegression
@@ -16,7 +20,9 @@ from skl2onnx import (
     convert_sklearn,
     to_onnx,
     update_registered_converter,
+    update_registered_parser,
 )
+from skl2onnx._parse import _parse_sklearn_classifier
 from skl2onnx.operator_converters.linear_classifier import (
     convert_sklearn_linear_classifier,
 )
@@ -40,6 +46,37 @@ class TestSupportedConverters(unittest.TestCase):
         names = supported_converters(True)
         assert "BernoulliNB" in names
         assert len(names) > 35
+
+    def test_import_without_passive_aggressive(self):
+        # scikit-learn 1.10 removed PassiveAggressiveClassifier and
+        # PassiveAggressiveRegressor, skl2onnx must still import.
+        code = textwrap.dedent("""
+            import numpy as np
+            import sklearn.linear_model as lm
+
+            for name in ("PassiveAggressiveClassifier", "PassiveAggressiveRegressor"):
+                if hasattr(lm, name):
+                    delattr(lm, name)
+
+            from sklearn.linear_model import LogisticRegression
+            from skl2onnx import to_onnx
+            from skl2onnx._supported_operators import (
+                sklearn_classifier_list,
+                sklearn_operator_name_map,
+            )
+
+            assert None not in sklearn_classifier_list
+            assert None not in sklearn_operator_name_map
+            assert LogisticRegression in sklearn_operator_name_map
+
+            X = np.array([[0, 1], [1, 0], [0.5, 0.5]], dtype=np.float32)
+            y = np.array([1, 0, 1], dtype=np.int64)
+            to_onnx(LogisticRegression().fit(X, y), X)
+            """)
+        res = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_ir_version(self):
         model, X = fit_regression_model(
@@ -115,6 +152,47 @@ class TestSupportedConverters(unittest.TestCase):
         )
         assert "zipmap" not in str(model_onnx).lower()
         self.assertEqual(3, len(model_onnx.graph.output))
+
+    def test_register_classifier_without_parse_import(self):
+        class IndependentClassifier(LogisticRegression):
+            pass
+
+        calls = []
+
+        def custom_parser(scope, model, inputs, custom_parsers=None):
+            calls.append(model)
+            return _parse_sklearn_classifier(
+                scope, model, inputs, custom_parsers=custom_parsers
+            )
+
+        X = np.array([[0, 1], [1, 0], [0.5, 0.5]], dtype=np.float32)
+        model = IndependentClassifier().fit(X, [1, 0, 1])
+        for parser in (None, custom_parser):
+            with self.subTest(parser=parser):
+                with patch.dict(sys.modules, {"skl2onnx._parse": None}):
+                    update_registered_converter(
+                        IndependentClassifier,
+                        "IndependentClassifierAlias",
+                        calculate_linear_classifier_output_shapes,
+                        convert_sklearn_linear_classifier,
+                        parser=parser,
+                        options={
+                            "nocl": [True, False],
+                            "zipmap": [True, False, "columns"],
+                            "output_class_labels": [False, True],
+                            "raw_scores": [True, False],
+                        },
+                    )
+                model_onnx = to_onnx(model, X, options={"zipmap": False})
+                self.assertEqual(2, len(model_onnx.graph.output))
+        self.assertEqual(calls, [model])
+
+        with patch.dict(sys.modules, {"skl2onnx._parse": None}):
+            with self.assertRaises(TypeError):
+                update_registered_parser(IndependentClassifier, lambda: None)
+            update_registered_parser(IndependentClassifier, custom_parser)
+        to_onnx(model, X, options={"zipmap": False})
+        self.assertEqual(calls, [model, model])
 
 
 if __name__ == "__main__":

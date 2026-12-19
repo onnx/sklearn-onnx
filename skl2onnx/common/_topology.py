@@ -77,7 +77,7 @@ try:
 except (ImportError, KeyError):
     OPSET_TO_IR_VERSION = _default_OPSET_TO_IR_VERSION()
 
-OPSET_ML_TO_OPSET = {1: 11, 2: 15, 3: 18}
+OPSET_ML_TO_OPSET = {1: 11, 2: 15, 3: 18, 4: 20, 5: 21}
 
 logger = getLogger("skl2onnx")
 
@@ -91,6 +91,11 @@ def get_default_opset_for_domain(domain):
     if domain == "":
         return main_opset
     if domain == "ai.onnx.ml":
+        if main_opset >= 21:
+            # Converters pin the versions of the operators they use. Only
+            # IsolationForest uses ai.onnx.ml opset 5 (TreeEnsemble), and only
+            # when it is explicitly requested through target_opset.
+            return 5
         if main_opset >= 18:
             return 3
         if main_opset >= 6:
@@ -180,8 +185,9 @@ class Variable:
                     shape = list(shape)
                 except TypeError:
                     raise TypeError(  # noqa: B904
-                        "shape must be a tuple or a list not "
-                        "{}.".format(type_fct(shape))
+                        "shape must be a tuple or a list not {}.".format(
+                            type_fct(shape)
+                        )
                     )
             for dim in shape:
                 if dim is None:
@@ -518,8 +524,9 @@ class Operator:
         """
         if isinstance(raw_operator, str):
             raise RuntimeError(
-                "Parameter raw_operator must be an object not "
-                "a string '{0}'.".format(raw_operator)
+                "Parameter raw_operator must be an object not a string '{0}'.".format(
+                    raw_operator
+                )
             )
         # operator name in the converted model, if raw_operator
         # is not None, output_shapes can be guessed
@@ -649,8 +656,9 @@ class Operator:
             )
         if shape_calc is None:
             raise MissingShapeCalculator(
-                "Unexpected shape calculator for alias '{}' "
-                "and type '{}'.".format(self.type, type(self.raw_operator))
+                "Unexpected shape calculator for alias '{}' and type '{}'.".format(
+                    self.type, type(self.raw_operator)
+                )
             )
         logger.debug(
             "[Shape-a] %r fed %r - %r",
@@ -837,8 +845,7 @@ class Scope:
                 self.onnx_variable_names.add(name)
             if node.name in self.onnx_operator_names:
                 raise NameError(
-                    "Operator name %r is already taken "
-                    "(node=%r)." % (node.name, node)
+                    "Operator name %r is already taken (node=%r)." % (node.name, node)
                 )
             self.onnx_operator_names.add(node.name)
 
@@ -909,8 +916,9 @@ class Scope:
                 )
             return {}
         raise NotImplementedError(
-            "No registered models, no known allowed options "
-            "for model '{}'.".format(model.__class__.__name__)
+            "No registered models, no known allowed options for model '{}'.".format(
+                model.__class__.__name__
+            )
         )
 
     def add_options(self, model_id, options):
@@ -963,6 +971,35 @@ class Scope:
                 )
                 v.raw_operator = op2
                 v.type = alias
+
+
+def _document_converter(nodes, converter):
+    """Record a converter on its nodes, including nodes in control-flow graphs."""
+    for node in nodes:
+        node.doc_string = (
+            f"{node.doc_string}\n{converter}" if node.doc_string else converter
+        )
+        for attr in node.attribute:
+            if attr.type == onnx_proto.AttributeProto.GRAPH:
+                _document_converter(attr.g.node, converter)
+            elif attr.type == onnx_proto.AttributeProto.GRAPHS:
+                for graph in attr.graphs:
+                    _document_converter(graph.node, converter)
+
+
+def _call_converter(conv, scope, operator, container):
+    """Run a converter and document the nodes and local functions it creates."""
+    first_node = len(container.nodes)
+    conv(scope, operator, container)
+    if isinstance(conv, _registration.RegisteredConverter):
+        converter = str(operator.type)
+    else:
+        converter = getattr(conv, "__qualname__", type(conv).__qualname__)
+    _document_converter(container.nodes[first_node:], converter)
+    # Function initializers become Constant nodes during serialization.
+    for function in container.local_functions.values():
+        if function._function_converter is None:
+            function._function_converter = converter
 
 
 class Topology:
@@ -1151,7 +1188,7 @@ class Topology:
             "".join(str(i.is_fed) for i in operator.inputs),
             "".join(str(i.is_fed) for i in operator.outputs),
         )
-        conv(self.scopes[0], operator, container)
+        _call_converter(conv, self.scopes[0], operator, container)
         logger.debug("[Conv] end - %r", operator)
 
     def call_shape_calculator(self, operator):
@@ -1613,6 +1650,9 @@ def make_model_from_container(
     if remove_identity:
         onnx_model = onnx_remove_node_identity(onnx_model)
 
+    if as_function and container._function_converter is not None:
+        _document_converter(onnx_model.node, container._function_converter)
+
     # process functions
     for key, cont in container.local_functions.items():
         domain, name = key
@@ -1712,6 +1752,25 @@ def _update_domain_version(container, onnx_model, verbose=0):
         else:
             purified_operator_set[op_domain] = max(
                 purified_operator_set[op_domain], op_version
+            )
+
+    # ai.onnx.ml opset 5 deprecates TreeEnsembleRegressor and
+    # TreeEnsembleClassifier: a model importing that opset must not contain
+    # them, the checker and onnxruntime reject such a model.
+    if (purified_operator_set.get("ai.onnx.ml", None) or 0) >= 5:
+        deprecated = sorted(
+            {
+                node.op_type
+                for node in container.nodes
+                if node.domain == "ai.onnx.ml"
+                and node.op_type in ("TreeEnsembleRegressor", "TreeEnsembleClassifier")
+            }
+        )
+        if deprecated:
+            raise RuntimeError(
+                "The model needs ai.onnx.ml opset 5 but also contains %s, "
+                "deprecated in that opset. Convert it with "
+                "target_opset={'ai.onnx.ml': 3}." % ", ".join(deprecated)
             )
 
     # Fill operator sets

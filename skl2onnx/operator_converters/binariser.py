@@ -28,13 +28,13 @@ def convert_sklearn_binarizer(
         )
         binbool = scope.get_unique_variable_name("binbool")
         container.add_node(
-            "Less",
+            "Greater",
             [feature_name, thres],
             binbool,
-            name=scope.get_unique_operator_name("Less"),
+            name=scope.get_unique_operator_name("Greater"),
         )
         container.add_node(
-            "Where", [binbool, name0, name1], operator.output_full_names, name="Where"
+            "Where", [binbool, name1, name0], operator.output_full_names, name="Where"
         )
         return
 
