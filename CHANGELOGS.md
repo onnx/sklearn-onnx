@@ -2,6 +2,8 @@
 
 ## 1.22.0
 
+* Fix PowerTransformer conversion and ONNX Runtime execution with float64 inputs
+  [#1296](https://github.com/onnx/sklearn-onnx/issues/1296)
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
