@@ -7,6 +7,7 @@ from ..common._apply_operation import (
     apply_identity,
     apply_reshape,
 )
+from ..common.data_types import DoubleTensorType
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
@@ -45,18 +46,22 @@ def _common_convert_sklearn_zipmap(
 def convert_sklearn_zipmap(
     scope: Scope, operator: Operator, container: ModelComponentContainer
 ):
+    # ai.onnx.ml.ZipMap accepts only tensor(float) probabilities.
+    probabilities = operator.inputs[-1]
+    name = probabilities.full_name
+    if isinstance(probabilities.type, DoubleTensorType):
+        name = scope.get_unique_variable_name("probabilities_float")
+        apply_cast(
+            scope,
+            probabilities.full_name,
+            name,
+            container,
+            to=onnx_proto.TensorProto.FLOAT,
+        )
+
     if len(operator.inputs) == 2:
         zipmap_attrs = _common_convert_sklearn_zipmap(scope, operator, container)
-        container.add_node(
-            "ZipMap",
-            operator.inputs[1].full_name,
-            operator.outputs[1].full_name,
-            op_domain="ai.onnx.ml",
-            **zipmap_attrs,
-        )
-        return
-
-    if hasattr(operator, "classlabels_int64s"):
+    elif hasattr(operator, "classlabels_int64s"):
         zipmap_attrs = dict(classlabels_int64s=operator.classlabels_int64s)
     elif hasattr(operator, "classlabels_strings"):
         zipmap_attrs = dict(classlabels_strings=operator.classlabels_strings)
@@ -67,8 +72,8 @@ def convert_sklearn_zipmap(
         )
     container.add_node(
         "ZipMap",
-        operator.inputs[0].full_name,
-        operator.outputs[0].full_name,
+        name,
+        operator.outputs[-1].full_name,
         op_domain="ai.onnx.ml",
         **zipmap_attrs,
     )

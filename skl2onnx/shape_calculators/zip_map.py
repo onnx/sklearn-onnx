@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from ..common.data_types import FloatTensorType
 from ..common._registration import register_shape_calculator
 
 
@@ -16,10 +17,8 @@ def calculate_sklearn_zipmap(operator):
         operator.outputs[0].type = operator.inputs[0].type.__class__(
             operator.inputs[0].type.shape
         )
-        if operator.outputs[1].type is not None:
-            operator.outputs[1].type.element_type.value_type = operator.inputs[
-                1
-            ].type.__class__([])
+    if operator.outputs[-1].type is not None:
+        operator.outputs[-1].type.element_type.value_type = FloatTensorType([])
 
 
 def calculate_sklearn_zipmap_columns(operator):
