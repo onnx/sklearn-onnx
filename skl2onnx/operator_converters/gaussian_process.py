@@ -272,12 +272,10 @@ def convert_gaussian_process_classifier(
     scope: Scope, operator: Operator, container: ModelComponentContainer
 ):
     """
-    Convert a binary GaussianProcessClassifier. Precomputing the float64
-    projection costs O(n^3) at export and stores n^2 doubles for n training
-    samples to preserve precision during inference.
-
-    For runtimes without float64, pass float32 inputs and set
-    ``use_float32=True`` to use native Erf at lower probability precision.
+    Convert a binary GaussianProcessClassifier using the input precision.
+    Set ``use_float64=True`` to improve probability accuracy for float32
+    inputs without changing the output dtype. This doubles the storage
+    for the n-by-n projection, which takes O(n^3) time to precompute.
     """
     X = operator.inputs[0]
     out = operator.outputs
@@ -292,7 +290,7 @@ def convert_gaussian_process_classifier(
         raise RuntimeError("Only scikit-learn>=0.22 is supported.")
     outputs = []
 
-    options = container.get_options(op, dict(optim=None, use_float32=False))
+    options = container.get_options(op, dict(optim=None, use_float64=False))
     if hasattr(op, "kernel_") and op.kernel_ is not None:
         kernel = op.kernel_
     elif op.kernel is None:
@@ -304,12 +302,10 @@ def convert_gaussian_process_classifier(
 
     if not hasattr(op_est, "X_train_"):
         raise NotImplementedError("Only binary classification is iplemented.")
-    # Rounding the kernel or projection before subtracting nearly equal
-    # terms in the predictive variance can overwhelm the result.
     input_dtype = guess_numpy_type(X.type)
-    dtype = np.float32 if options["use_float32"] else np.float64
-    if dtype == np.float32 and input_dtype != np.float32:
-        raise ValueError("use_float32=True requires float32 input.")
+    if input_dtype != np.float64:
+        input_dtype = np.float32
+    dtype = np.float64 if options["use_float64"] else input_dtype
     if input_dtype != dtype:
         X = OnnxCast(X, to=onnx_proto.TensorProto.DOUBLE, op_version=opv)
     K_starT = convert_kernel(
@@ -425,7 +421,7 @@ if OnnxEinsum is not None:
         convert_gaussian_process_classifier,
         options={
             "optim": [None, "cdist"],
-            "use_float32": [False, True],
+            "use_float64": [False, True],
             "nocl": [False, True],
             "output_class_labels": [False, True],
             "zipmap": [False, True],
