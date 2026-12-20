@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
-from onnx import checker
+from onnx import TensorProto, checker
 from onnxruntime import InferenceSession
 from sklearn.gaussian_process import GaussianProcessClassifier
 from sklearn.gaussian_process.kernels import RBF
@@ -31,6 +31,31 @@ class TestSklearnGaussianProcessClassifierRuntime(unittest.TestCase):
                 assert_array_equal(labels, gp.predict(batch))
                 scores = [[row[c] for c in gp.classes_] for row in scores]
                 assert_allclose(scores, gp.predict_proba(batch), atol=1e-6)
+
+    def test_float32_inference(self):
+        X = np.array([[-2], [-1], [1], [2]], dtype=np.float32)
+        gp = GaussianProcessClassifier().fit(X, [0, 0, 1, 1])
+        model = to_onnx(
+            gp,
+            X[:1],
+            target_opset=TARGET_OPSET,
+            options={"use_float32": True, "zipmap": False},
+        )
+        self.assertIn("Erf", [node.op_type for node in model.graph.node])
+        for tensor in model.graph.initializer:
+            self.assertNotEqual(tensor.data_type, TensorProto.DOUBLE)
+        for node in model.graph.node:
+            if node.op_type == "Cast":
+                self.assertNotEqual(node.attribute[0].i, TensorProto.DOUBLE)
+
+        session = InferenceSession(
+            model.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        samples = np.array([[-1.5], [1.5]], dtype=np.float32)
+        labels, scores = session.run(None, {"X": samples})
+        assert_array_equal(labels, gp.predict(samples))
+        self.assertEqual(scores.dtype, np.float32)
+        assert_allclose(scores, gp.predict_proba(samples), atol=5e-4)
 
     def test_ill_conditioned_kernel(self):
         # Duplicate inputs give a rank-one kernel. Unequal class counts
