@@ -246,13 +246,13 @@ def convert_quantile_transformer(
         OnnxEqual(X_clean, max_quantiles, op_version=opv), axis=0, op_version=opv
     )
 
-    # Set 0 for minimum values and 1 for maximum values
+    # scikit-learn applies the lower bound last, so it wins for constant features.
     final = OnnxWhere(
-        max_mask,
-        np.array(1.0, dtype=dtype),
+        min_mask,
+        np.array(0.0, dtype=dtype),
         OnnxWhere(
-            min_mask,
-            OnnxMul(final_interp, np.array(0.0, dtype=dtype), op_version=opv),
+            max_mask,
+            np.array(1.0, dtype=dtype),
             final_interp,
             op_version=opv,
         ),
