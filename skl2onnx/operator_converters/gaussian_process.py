@@ -28,6 +28,7 @@ from ..algebra.onnx_ops import (
     OnnxCast,
     OnnxLess,
     OnnxClip,
+    OnnxUnsqueezeApi11,
     OnnxNeg,
     OnnxConcat,
     OnnxArrayFeatureExtractor,
@@ -248,18 +249,31 @@ def convert_gaussian_process_regressor(
         o.add_to(scope, container)
 
 
+def _erf_float64(z, opv):
+    # ONNX Runtime's CPU Erf kernel only supports float32. The large, signed
+    # coefficients in the probability approximation require double precision.
+    # Integrate erf(z) = 2*z/sqrt(pi) * integral_0^1 exp(-(z*t)**2) dt.
+    nodes, weights = np.polynomial.legendre.leggauss(24)
+    t = (nodes + 1) / 2
+    # Beyond +/-6, erf rounds to +/-1 in double precision.
+    z = OnnxClip(z, np.array(-6.0), np.array(6.0), op_version=opv)
+    z_squared = OnnxUnsqueezeApi11(
+        OnnxMul(z, z, op_version=opv), axes=[-1], op_version=opv
+    )
+    exponent = OnnxMul(z_squared, -(t**2), op_version=opv)
+    integral = OnnxMatMul(
+        OnnxExp(exponent, op_version=opv), weights / np.sqrt(np.pi), op_version=opv
+    )
+    return OnnxMul(z, integral, op_version=opv)
+
+
 def convert_gaussian_process_classifier(
     scope: Scope, operator: Operator, container: ModelComponentContainer
 ):
     """
-    The method *predict* from class *GaussianProcessClassifier*
-    may cache some results if it is called with parameter
-    ``return_std=True`` or ``return_cov=True``. This converter
-    needs to be called with theses options to enable
-    the second results.
-    See example :ref:`l-gpr-example` to see how to
-    use this converter which does not behave exactly
-    as the others.
+    Convert a binary GaussianProcessClassifier. Precomputing the float64
+    projection costs O(n^3) at export and stores n^2 doubles for n training
+    samples to preserve precision during inference.
     """
     X = operator.inputs[0]
     out = operator.outputs
@@ -286,13 +300,16 @@ def convert_gaussian_process_classifier(
 
     if not hasattr(op_est, "X_train_"):
         raise NotImplementedError("Only binary classification is iplemented.")
-    dtype = guess_numpy_type(X.type)
-    if dtype != np.float64:
-        dtype = np.float32
+    # Rounding the kernel or projection before subtracting nearly equal
+    # terms in the predictive variance can overwhelm the result.
+    input_dtype = guess_numpy_type(X.type)
+    dtype = np.float64
+    if input_dtype != dtype:
+        X = OnnxCast(X, to=onnx_proto.TensorProto.DOUBLE, op_version=opv)
     K_starT = convert_kernel(
         kernel,
         X,
-        x_train=op_est.X_train_.astype(dtype),
+        x_train=op_est.X_train_.astype(dtype, copy=False),
         dtype=dtype,
         optim=options.get("optim", None),
         op_version=opv,
@@ -323,8 +340,10 @@ def convert_gaussian_process_classifier(
     # predict_proba
     # L and W are fixed after fitting. Solve once at conversion time so
     # inference only needs a standard ONNX matrix multiplication.
-    projection = solve_triangular(op_est.L_, np.diag(op_est.W_sr_), lower=True)
-    v = OnnxMatMul(projection.astype(dtype), K_star, op_version=opv)
+    projection = solve_triangular(
+        op_est.L_.astype(dtype, copy=False), np.diag(op_est.W_sr_), lower=True
+    )
+    v = OnnxMatMul(projection, K_star, op_version=opv)
     v.set_onnx_name_prefix("solve")
 
     # var_f_star = self.kernel_.diag(X) - np.einsum("ij,ij->j", v, v)
@@ -338,14 +357,6 @@ def convert_gaussian_process_classifier(
         op_version=opv,
     )
     var_f_star.set_onnx_name_prefix("var_f_star")
-
-    # The coefficients have opposite signs and magnitudes up to 3500.
-    # Evaluate the weighted sum in double precision to avoid cancellation.
-    if dtype != np.float64:
-        f_star = OnnxCast(f_star, to=onnx_proto.TensorProto.DOUBLE, op_version=opv)
-        var_f_star = OnnxCast(
-            var_f_star, to=onnx_proto.TensorProto.DOUBLE, op_version=opv
-        )
 
     # Each integral simplifies to erf(lambda * f / sqrt(1 + 2 * lambda**2 * var)) / 2.
     variance = OnnxReshapeApi13(
@@ -362,32 +373,12 @@ def convert_gaussian_process_classifier(
         op_version=opv,
     )
 
-    # ONNX Runtime's CPU Erf kernel only supports float32. Use Gauss-Legendre
-    # quadrature for erf(z) = 2*z/sqrt(pi) * integral_0^1 exp(-(z*t)**2) dt.
-    # Beyond +/-6, erf rounds to +/-1 in double precision.
-    nodes, weights = np.polynomial.legendre.leggauss(24)
-    z = OnnxClip(z, np.array(-6.0), np.array(6.0), op_version=opv)
-    z = OnnxReshapeApi13(z, np.array([-1, 1], dtype=np.int64), op_version=opv)
-    exponent = OnnxMul(
-        OnnxMul(z, z, op_version=opv), -(((nodes + 1) / 2) ** 2), op_version=opv
-    )
-    integral = OnnxMatMul(
-        OnnxExp(exponent, op_version=opv),
-        weights[:, None] / np.sqrt(np.pi),
-        op_version=opv,
-    )
-    erf = OnnxReshapeApi13(
-        OnnxMul(z, integral, op_version=opv),
-        np.array([-1, len(COEFS)], dtype=np.int64),
-        op_version=opv,
-    )
+    erf = _erf_float64(z, opv)
     pi_star = OnnxAdd(
         OnnxMatMul(erf, COEFS / 2, op_version=opv),
         np.array([COEFS.sum() / 2]),
         op_version=opv,
     )
-    if dtype != np.float64:
-        pi_star = OnnxCast(pi_star, to=onnx_proto.TensorProto.FLOAT, op_version=opv)
     pi_star.set_onnx_name_prefix("pi_star2")
     final = OnnxConcat(
         OnnxAdd(
@@ -396,8 +387,15 @@ def convert_gaussian_process_classifier(
         pi_star,
         op_version=opv,
         axis=1,
-        output_names=out[1:2],
+        output_names=out[1:2] if input_dtype == dtype else None,
     )
+    if input_dtype != dtype:
+        final = OnnxCast(
+            final,
+            to=onnx_proto.TensorProto.FLOAT,
+            op_version=opv,
+            output_names=out[1:2],
+        )
     outputs.append(final)
 
     for o in outputs:
