@@ -320,7 +320,9 @@ def convert_gaussian_process_classifier(
         op_version=opv,
     )
     classes = OnnxArrayFeatureExtractor(op.classes_.astype(np.int64), best)
-    labels = OnnxTranspose(classes, op_version=opv, output_names=out[:1])
+    labels = OnnxReshapeApi13(
+        classes, np.array([-1], dtype=np.int64), op_version=opv, output_names=out[:1]
+    )
     labels.set_onnx_name_prefix("labels")
     outputs.append(labels)
 
