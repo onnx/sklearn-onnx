@@ -7,6 +7,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from onnx import checker
 from onnxruntime import InferenceSession
 from sklearn.gaussian_process import GaussianProcessClassifier
+from sklearn.gaussian_process.kernels import RBF
 
 from skl2onnx import to_onnx
 from test_utils import TARGET_OPSET
@@ -30,6 +31,21 @@ class TestSklearnGaussianProcessClassifierRuntime(unittest.TestCase):
                 assert_array_equal(labels, gp.predict(batch))
                 scores = [[row[c] for c in gp.classes_] for row in scores]
                 assert_allclose(scores, gp.predict_proba(batch), atol=1e-6)
+
+    def test_ill_conditioned_kernel(self):
+        # Duplicate inputs give a rank-one kernel. Unequal class counts
+        # make the predicted probabilities sensitive to variance errors.
+        X = np.zeros((64, 1), dtype=np.float32)
+        y = np.tile([0, 1, 1, 1], 16)
+        gp = GaussianProcessClassifier(kernel=1e4 * RBF(), optimizer=None).fit(X, y)
+        model = to_onnx(gp, X[:1], target_opset=TARGET_OPSET, options={"zipmap": False})
+        session = InferenceSession(
+            model.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        samples = X[:2]
+        _, scores = session.run(None, {"X": samples})
+        self.assertEqual(scores.dtype, np.float32)
+        assert_allclose(scores, gp.predict_proba(samples), atol=1e-6)
 
 
 if __name__ == "__main__":
