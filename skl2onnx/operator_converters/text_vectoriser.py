@@ -23,7 +23,16 @@ def _intelligent_split(text, op, tokenizer, existing):
     <https://github.com/scikit-learn/scikit-learn/blob/main/
     sklearn/feature_extraction/text.py#L169>`_.
     """
-    if op.analyzer == "word":
+    fixed_tokens = (
+        tokenizer(text) if op.analyzer == "word" and op.fixed_vocabulary_ else []
+    )
+    min_gram, max_gram = op.ngram_range
+    matches_fixed_entry = (
+        min_gram <= len(fixed_tokens) <= max_gram and " ".join(fixed_tokens) == text
+    )
+    if matches_fixed_entry:
+        spl = fixed_tokens
+    elif op.analyzer == "word":
         if op.ngram_range[0] == op.ngram_range[1] == 1:
             spl = [text]
         elif op.ngram_range[0] == 1 and len(text) >= 2:
@@ -109,7 +118,7 @@ def _intelligent_split(text, op, tokenizer, existing):
             f"{text!r} into tokens. This case happens when tokens have "
             f"spaces."
         )
-    if op.ngram_range[0] == 1 and (len(op.ngram_range) == 1 or op.ngram_range[1] > 1):
+    if not matches_fixed_entry and min_gram == 1 and max_gram > 1:
         # All grams should be existing in the vocabulary.
         for g in spl:
             if g not in op.vocabulary_:
@@ -436,13 +445,12 @@ def convert_sklearn_text_vectorizer(
 
     ng_split_words = sorted([(len(a[0]), a[0], i) for i, a in enumerate(split_words)])
     key_indices = [a[2] for a in ng_split_words]
-    ngcounts = [0 for i in range(op.ngram_range[0])]
-
-    words = list(ng_split_words[0][1])
-    for i in range(1, len(ng_split_words)):
-        if ng_split_words[i - 1][0] != ng_split_words[i][0]:
-            ngcounts.append(len(words))
-        words.extend(ng_split_words[i][1])
+    ngcounts = []
+    words = []
+    for size, tokens, _ in ng_split_words:
+        ngcounts.extend([len(words)] * (size - len(ngcounts)))
+        words.extend(tokens)
+    ngcounts.extend([len(words)] * (op.ngram_range[1] - len(ngcounts)))
 
     weights_ = [weights[a[2]] for a in ng_split_words]
     weights = list(weights_)
