@@ -3,6 +3,7 @@ import packaging.version as pv
 import numpy
 from numpy.testing import assert_almost_equal
 import onnx
+import onnxruntime
 from sklearn import __version__ as skl_version, __file__ as skl_file
 from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
 from skl2onnx import to_onnx
@@ -249,6 +250,25 @@ class TestSklearnText(unittest.TestCase):
                 voc = mod2.vocabulary_
                 for k in voc:
                     self.assertIsInstance(k, tuple)
+
+    @unittest.skipIf(TARGET_OPSET < 10, reason="not available")
+    def test_model_tfidf_vectorizer_fixed_vocabulary(self):
+        corpus = numpy.array(["aba number", "number aba", "aba aba number number"])
+        for vocabulary in [{"aba": 0, "aba number": 1}, {"aba number": 0}]:
+            with self.subTest(vocabulary=vocabulary):
+                vect = TfidfVectorizer(
+                    ngram_range=(1, 2), vocabulary=vocabulary, lowercase=False
+                ).fit(corpus)
+                model_onnx = to_onnx(
+                    vect,
+                    initial_types=[("input", StringTensorType([None, 1]))],
+                    target_opset=TARGET_OPSET,
+                )
+                session = onnxruntime.InferenceSession(
+                    model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                (actual,) = session.run(None, {"input": corpus.reshape((-1, 1))})
+                assert_almost_equal(actual, vect.transform(corpus).toarray(), decimal=6)
 
     def test_tfidf_vectorizer_regex(self):
         corpus = numpy.array(
