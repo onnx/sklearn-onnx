@@ -24,10 +24,10 @@ from ..algebra.onnx_ops import (
     OnnxReshapeApi13,
     OnnxDiv,
     OnnxNot,
-    OnnxReciprocal,
+    OnnxExp,
     OnnxCast,
     OnnxLess,
-    OnnxPow,
+    OnnxClip,
     OnnxNeg,
     OnnxConcat,
     OnnxArrayFeatureExtractor,
@@ -38,10 +38,6 @@ try:
     from ..algebra.onnx_ops import OnnxConstantOfShape
 except ImportError:
     OnnxConstantOfShape = None
-try:
-    from ..algebra.onnx_ops import OnnxErf
-except ImportError:
-    OnnxErf = None
 try:
     from ..algebra.onnx_ops import OnnxEinsum
 except ImportError:
@@ -272,10 +268,8 @@ def convert_gaussian_process_classifier(
     opv = container.target_opset
     if opv is None:
         raise RuntimeError("container.target_opset must not be None")
-    if OnnxEinsum is None or OnnxErf is None:
-        raise RuntimeError(
-            "target opset must be >= 12 for operator 'einsum' and 'erf'."
-        )
+    if OnnxEinsum is None:
+        raise RuntimeError("target opset must be >= 12 for operator 'einsum'.")
     if LAMBDAS is None:
         raise RuntimeError("Only scikit-learn>=0.22 is supported.")
     outputs = []
@@ -345,83 +339,55 @@ def convert_gaussian_process_classifier(
     )
     var_f_star.set_onnx_name_prefix("var_f_star")
 
-    # alpha = 1 / (2 * var_f_star)
-    alpha = OnnxReciprocal(
-        OnnxMul(var_f_star, np.array([2], dtype=dtype), op_version=opv), op_version=opv
-    )
-    alpha.set_onnx_name_prefix("alpha")
+    # The coefficients have opposite signs and magnitudes up to 3500.
+    # Evaluate the weighted sum in double precision to avoid cancellation.
+    if dtype != np.float64:
+        f_star = OnnxCast(f_star, to=onnx_proto.TensorProto.DOUBLE, op_version=opv)
+        var_f_star = OnnxCast(
+            var_f_star, to=onnx_proto.TensorProto.DOUBLE, op_version=opv
+        )
 
-    # gamma = LAMBDAS * f_star
-    gamma = OnnxMul(
-        LAMBDAS.astype(dtype),
-        OnnxReshapeApi13(f_star, np.array([1, -1], dtype=np.int64), op_version=opv),
+    # Each integral simplifies to erf(lambda * f / sqrt(1 + 2 * lambda**2 * var)) / 2.
+    variance = OnnxReshapeApi13(
+        var_f_star, np.array([-1, 1], dtype=np.int64), op_version=opv
+    )
+    scale = OnnxAdd(
+        np.array([1.0]),
+        OnnxMul(variance, 2 * LAMBDAS.T**2, op_version=opv),
         op_version=opv,
     )
-    gamma.set_onnx_name_prefix("gamma")
-
-    # integrals = np.sqrt(np.pi / alpha) *
-    #               erf(gamma * np.sqrt(alpha / (alpha + LAMBDAS**2))) /
-    #               (2 * np.sqrt(var_f_star * 2 * np.pi))
-    integrals_1 = OnnxSqrt(
-        OnnxDiv(np.array([np.pi], dtype=dtype), alpha, op_version=opv), op_version=opv
-    )
-    integrals_1.set_onnx_name_prefix("int1")
-
-    integrals_2_1 = OnnxAdd(
-        alpha,
-        OnnxPow(LAMBDAS.astype(dtype), np.array([2], dtype=dtype), op_version=opv),
+    z = OnnxDiv(
+        OnnxMul(f_star, LAMBDAS.T, op_version=opv),
+        OnnxSqrt(scale, op_version=opv),
         op_version=opv,
     )
-    integrals_2_1.set_onnx_name_prefix("int21")
 
-    integrals_2_2 = OnnxSqrt(
-        OnnxDiv(alpha, integrals_2_1, op_version=opv), op_version=opv
+    # ONNX Runtime's CPU Erf kernel only supports float32. Use Gauss-Legendre
+    # quadrature for erf(z) = 2*z/sqrt(pi) * integral_0^1 exp(-(z*t)**2) dt.
+    # Beyond +/-6, erf rounds to +/-1 in double precision.
+    nodes, weights = np.polynomial.legendre.leggauss(24)
+    z = OnnxClip(z, np.array(-6.0), np.array(6.0), op_version=opv)
+    z = OnnxReshapeApi13(z, np.array([-1, 1], dtype=np.int64), op_version=opv)
+    exponent = OnnxMul(
+        OnnxMul(z, z, op_version=opv), -(((nodes + 1) / 2) ** 2), op_version=opv
     )
-    integrals_2_2.set_onnx_name_prefix("int22")
-
-    integrals_div = OnnxMul(
-        np.array([2], dtype=dtype),
-        OnnxSqrt(
-            OnnxMul(
-                OnnxMul(var_f_star, np.array([2], dtype=dtype), op_version=opv),
-                np.array([np.pi], dtype=dtype),
-                op_version=opv,
-            ),
-            op_version=opv,
-        ),
+    integral = OnnxMatMul(
+        OnnxExp(exponent, op_version=opv),
+        weights[:, None] / np.sqrt(np.pi),
         op_version=opv,
     )
-    integrals_div.set_onnx_name_prefix("intdiv")
-
-    integrals = OnnxMul(
-        integrals_1,
-        OnnxDiv(
-            OnnxErf(OnnxMul(gamma, integrals_2_2, op_version=opv), op_version=opv),
-            integrals_div,
-            op_version=opv,
-        ),
+    erf = OnnxReshapeApi13(
+        OnnxMul(z, integral, op_version=opv),
+        np.array([-1, len(COEFS)], dtype=np.int64),
         op_version=opv,
     )
-    integrals.set_onnx_name_prefix("integrals")
-
-    # pi_star = (COEFS * integrals).sum(axis=0) + .5 * COEFS.sum()
-    coef_sum = (0.5 * COEFS.sum()).astype(dtype)
-    if not isinstance(coef_sum, np.ndarray):
-        coef_sum = np.array([coef_sum])
     pi_star = OnnxAdd(
-        OnnxReduceSumApi11(
-            OnnxMul(COEFS.astype(dtype), integrals, op_version=opv),
-            op_version=opv,
-            axes=[0],
-        ),
-        coef_sum,
+        OnnxMatMul(erf, COEFS / 2, op_version=opv),
+        np.array([COEFS.sum() / 2]),
         op_version=opv,
     )
-    pi_star.set_onnx_name_prefix("pi_star")
-
-    pi_star = OnnxReshapeApi13(
-        pi_star, np.array([-1, 1], dtype=np.int64), op_version=opv
-    )
+    if dtype != np.float64:
+        pi_star = OnnxCast(pi_star, to=onnx_proto.TensorProto.FLOAT, op_version=opv)
     pi_star.set_onnx_name_prefix("pi_star2")
     final = OnnxConcat(
         OnnxAdd(
@@ -449,7 +415,7 @@ if OnnxConstantOfShape is not None:
         },
     )
 
-if OnnxEinsum is not None and OnnxErf is not None:
+if OnnxEinsum is not None:
     register_converter(
         "SklearnGaussianProcessClassifier",
         convert_gaussian_process_classifier,
