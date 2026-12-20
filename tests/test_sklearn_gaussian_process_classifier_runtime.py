@@ -32,6 +32,30 @@ class TestSklearnGaussianProcessClassifierRuntime(unittest.TestCase):
                 scores = [[row[c] for c in gp.classes_] for row in scores]
                 assert_allclose(scores, gp.predict_proba(batch), atol=5e-4)
 
+    def test_float64_probabilities(self):
+        X = np.array([[-2], [-1], [1], [2]], dtype=np.float64)
+        gp = GaussianProcessClassifier().fit(X, [0, 0, 1, 1])
+        samples = np.array([[-1.5], [1.5]], dtype=np.float64)
+        for zipmap in (True, False):
+            with self.subTest(zipmap=zipmap):
+                model = to_onnx(
+                    gp,
+                    X[:1],
+                    target_opset=TARGET_OPSET,
+                    options=None if zipmap else {"zipmap": False},
+                )
+                checker.check_model(model)
+                session = InferenceSession(
+                    model.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                labels, scores = session.run(None, {"X": samples})
+                assert_array_equal(labels, gp.predict(samples))
+                if zipmap:
+                    scores = [[row[c] for c in gp.classes_] for row in scores]
+                else:
+                    self.assertEqual(scores.dtype, np.float64)
+                assert_allclose(scores, gp.predict_proba(samples), atol=1e-7)
+
     def test_float32_inference(self):
         X = np.array([[-2], [-1], [1], [2]], dtype=np.float32)
         gp = GaussianProcessClassifier().fit(X, [0, 0, 1, 1])
