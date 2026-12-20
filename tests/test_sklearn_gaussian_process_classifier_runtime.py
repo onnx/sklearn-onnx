@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+
+import unittest
+
+import numpy as np
+from numpy.testing import assert_allclose, assert_array_equal
+from onnx import checker
+from onnxruntime import InferenceSession
+from sklearn.gaussian_process import GaussianProcessClassifier
+
+from skl2onnx import to_onnx
+from test_utils import TARGET_OPSET
+
+
+@unittest.skipIf(TARGET_OPSET < 12, reason="einsum")
+class TestSklearnGaussianProcessClassifierRuntime(unittest.TestCase):
+    def test_default_conversion(self):
+        X = np.array([[-2, 0], [-1, 1], [1, 0], [2, 1], [3, 0]], dtype=np.float32)
+        gp = GaussianProcessClassifier().fit(X, [-3, -3, 7, 7, 7])
+        model = to_onnx(gp, X[:1], target_opset=TARGET_OPSET)
+        checker.check_model(model)
+        session = InferenceSession(
+            model.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+
+        samples = np.array([[-1.5, 0], [1.5, 1], [0.25, 0]], dtype=np.float32)
+        for batch in (samples, samples[:1]):
+            with self.subTest(batch_size=len(batch)):
+                labels, scores = session.run(None, {"X": batch})
+                assert_array_equal(labels, gp.predict(batch))
+                scores = [[row[c] for c in gp.classes_] for row in scores]
+                assert_allclose(scores, gp.predict_proba(batch), atol=1e-6)
+
+
+if __name__ == "__main__":
+    unittest.main()
