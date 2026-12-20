@@ -30,7 +30,7 @@ class TestSklearnGaussianProcessClassifierRuntime(unittest.TestCase):
                 labels, scores = session.run(None, {"X": batch})
                 assert_array_equal(labels, gp.predict(batch))
                 scores = [[row[c] for c in gp.classes_] for row in scores]
-                assert_allclose(scores, gp.predict_proba(batch), atol=1e-6)
+                assert_allclose(scores, gp.predict_proba(batch), atol=5e-4)
 
     def test_float32_inference(self):
         X = np.array([[-2], [-1], [1], [2]], dtype=np.float32)
@@ -39,7 +39,7 @@ class TestSklearnGaussianProcessClassifierRuntime(unittest.TestCase):
             gp,
             X[:1],
             target_opset=TARGET_OPSET,
-            options={"use_float32": True, "zipmap": False},
+            options={"zipmap": False},
         )
         self.assertIn("Erf", [node.op_type for node in model.graph.node])
         for tensor in model.graph.initializer:
@@ -63,7 +63,12 @@ class TestSklearnGaussianProcessClassifierRuntime(unittest.TestCase):
         X = np.zeros((64, 1), dtype=np.float32)
         y = np.tile([0, 1, 1, 1], 16)
         gp = GaussianProcessClassifier(kernel=1e4 * RBF(), optimizer=None).fit(X, y)
-        model = to_onnx(gp, X[:1], target_opset=TARGET_OPSET, options={"zipmap": False})
+        model = to_onnx(
+            gp,
+            X[:1],
+            target_opset=TARGET_OPSET,
+            options={"zipmap": False, "use_float64": True},
+        )
         session = InferenceSession(
             model.SerializeToString(), providers=["CPUExecutionProvider"]
         )

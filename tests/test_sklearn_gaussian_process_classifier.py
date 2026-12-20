@@ -71,17 +71,19 @@ class TestSklearnGaussianProcessClassifier(unittest.TestCase):
         gp.fit(X_train, y_train)
         return gp, X_test.astype(np.float32)
 
-    def common_test_gpc(self, dtype=np.float32, n_classes=2):
+    def common_test_gpc(self, dtype=np.float32, n_classes=2, use_float64=False):
         gp = GaussianProcessClassifier()
         gp, X = self.fit_classification_model(gp, n_classes=n_classes)
 
-        # return_cov=False, return_std=False
+        options = {"zipmap": False, "optim": "cdist"}
+        if use_float64:
+            options["use_float64"] = True
         cls = FloatTensorType if dtype == np.float32 else DoubleTensorType
         model_onnx = to_onnx(
             gp,
             initial_types=[("X", cls([None, None]))],
             target_opset=TARGET_OPSET,
-            options={GaussianProcessClassifier: {"zipmap": False, "optim": "cdist"}},
+            options={GaussianProcessClassifier: options},
         )
         self.assertTrue(model_onnx is not None)
 
@@ -109,12 +111,18 @@ class TestSklearnGaussianProcessClassifier(unittest.TestCase):
             return
 
         dt = 32 if dtype == np.float32 else 64
+        basename = "SklearnGaussianProcessRBFT%d%d" % (n_classes, dt)
+        if use_float64:
+            basename += "Float64"
+        elif dtype == np.float32:
+            # The signed probability weights amplify rounding in float32 Erf.
+            basename += "-Dec3"
         dump_data_and_model(
             X.astype(dtype),
             gp,
             model_onnx,
             verbose=False,
-            basename="SklearnGaussianProcessRBFT%d%d" % (n_classes, dt),
+            basename=basename,
         )
 
     @unittest.skipIf(TARGET_OPSET < 12, reason="einsum")
@@ -123,7 +131,9 @@ class TestSklearnGaussianProcessClassifier(unittest.TestCase):
     )
     @unittest.skipIf(pv.Version(sklver_) < pv.Version("0.22"), reason="not available")
     def test_gpc_float_bin(self):
-        self.common_test_gpc(dtype=np.float32)
+        for use_float64 in (False, True):
+            with self.subTest(use_float64=use_float64):
+                self.common_test_gpc(dtype=np.float32, use_float64=use_float64)
 
     @unittest.skipIf(TARGET_OPSET < 12, reason="einsum, reciprocal")
     @unittest.skipIf(
