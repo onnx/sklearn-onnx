@@ -25,6 +25,7 @@ from ..algebra.onnx_ops import (
     OnnxDiv,
     OnnxNot,
     OnnxExp,
+    OnnxErf,
     OnnxCast,
     OnnxLess,
     OnnxClip,
@@ -274,6 +275,9 @@ def convert_gaussian_process_classifier(
     Convert a binary GaussianProcessClassifier. Precomputing the float64
     projection costs O(n^3) at export and stores n^2 doubles for n training
     samples to preserve precision during inference.
+
+    For runtimes without float64, pass float32 inputs and set
+    ``use_float32=True`` to use native Erf at lower probability precision.
     """
     X = operator.inputs[0]
     out = operator.outputs
@@ -288,7 +292,7 @@ def convert_gaussian_process_classifier(
         raise RuntimeError("Only scikit-learn>=0.22 is supported.")
     outputs = []
 
-    options = container.get_options(op, dict(optim=None))
+    options = container.get_options(op, dict(optim=None, use_float32=False))
     if hasattr(op, "kernel_") and op.kernel_ is not None:
         kernel = op.kernel_
     elif op.kernel is None:
@@ -303,7 +307,9 @@ def convert_gaussian_process_classifier(
     # Rounding the kernel or projection before subtracting nearly equal
     # terms in the predictive variance can overwhelm the result.
     input_dtype = guess_numpy_type(X.type)
-    dtype = np.float64
+    dtype = np.float32 if options["use_float32"] else np.float64
+    if dtype == np.float32 and input_dtype != np.float32:
+        raise ValueError("use_float32=True requires float32 input.")
     if input_dtype != dtype:
         X = OnnxCast(X, to=onnx_proto.TensorProto.DOUBLE, op_version=opv)
     K_starT = convert_kernel(
@@ -341,9 +347,9 @@ def convert_gaussian_process_classifier(
     # L and W are fixed after fitting. Solve once at conversion time so
     # inference only needs a standard ONNX matrix multiplication.
     projection = solve_triangular(
-        op_est.L_.astype(dtype, copy=False), np.diag(op_est.W_sr_), lower=True
+        op_est.L_.astype(np.float64, copy=False), np.diag(op_est.W_sr_), lower=True
     )
-    v = OnnxMatMul(projection, K_star, op_version=opv)
+    v = OnnxMatMul(projection.astype(dtype, copy=False), K_star, op_version=opv)
     v.set_onnx_name_prefix("solve")
 
     # var_f_star = self.kernel_.diag(X) - np.einsum("ij,ij->j", v, v)
@@ -363,20 +369,20 @@ def convert_gaussian_process_classifier(
         var_f_star, np.array([-1, 1], dtype=np.int64), op_version=opv
     )
     scale = OnnxAdd(
-        np.array([1.0]),
-        OnnxMul(variance, 2 * LAMBDAS.T**2, op_version=opv),
+        np.array([1.0], dtype=dtype),
+        OnnxMul(variance, (2 * LAMBDAS.T**2).astype(dtype), op_version=opv),
         op_version=opv,
     )
     z = OnnxDiv(
-        OnnxMul(f_star, LAMBDAS.T, op_version=opv),
+        OnnxMul(f_star, LAMBDAS.T.astype(dtype), op_version=opv),
         OnnxSqrt(scale, op_version=opv),
         op_version=opv,
     )
 
-    erf = _erf_float64(z, opv)
+    erf = OnnxErf(z, op_version=opv) if dtype == np.float32 else _erf_float64(z, opv)
     pi_star = OnnxAdd(
-        OnnxMatMul(erf, COEFS / 2, op_version=opv),
-        np.array([COEFS.sum() / 2]),
+        OnnxMatMul(erf, (COEFS / 2).astype(dtype), op_version=opv),
+        np.array([COEFS.sum() / 2], dtype=dtype),
         op_version=opv,
     )
     pi_star.set_onnx_name_prefix("pi_star2")
@@ -419,6 +425,7 @@ if OnnxEinsum is not None:
         convert_gaussian_process_classifier,
         options={
             "optim": [None, "cdist"],
+            "use_float32": [False, True],
             "nocl": [False, True],
             "output_class_labels": [False, True],
             "zipmap": [False, True],
