@@ -273,9 +273,15 @@ def convert_gaussian_process_classifier(
 ):
     """
     Convert a binary GaussianProcessClassifier using the input precision.
-    Set ``use_float64=True`` to improve probability accuracy for float32
-    inputs without changing the output dtype. This doubles the storage
-    for the n-by-n projection, which takes O(n^3) time to precompute.
+    By default, ZipMap returns class probabilities as float32 map values.
+    Set ``zipmap=False`` to return a tensor in the input precision.
+    Set ``optim="cdist"`` to use ONNX Runtime's CDist operator for distances.
+
+    For ill-conditioned kernels, float32 rounding can produce negative
+    predictive variances and NaN probabilities. Set ``use_float64=True``
+    to compute in double precision without changing the output dtype.
+    For float32 inputs this doubles storage for the n-by-n projection,
+    which takes O(n^3) time to precompute.
     """
     X = operator.inputs[0]
     out = operator.outputs
