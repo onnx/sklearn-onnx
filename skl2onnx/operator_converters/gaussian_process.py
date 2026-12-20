@@ -33,7 +33,6 @@ from ..algebra.onnx_ops import (
     OnnxArrayFeatureExtractor,
     OnnxTranspose,
 )
-from ..algebra.custom_ops import OnnxSolve
 
 try:
     from ..algebra.onnx_ops import OnnxConstantOfShape
@@ -326,13 +325,10 @@ def convert_gaussian_process_classifier(
     outputs.append(labels)
 
     # predict_proba
-    # a x = b, x = a^-1 b
-    # v = solve(self.L_, self.W_sr_[:, np.newaxis] * K_star)  # Line 5
-    v = OnnxSolve(
-        op_est.L_.astype(dtype),
-        OnnxMul(op_est.W_sr_[:, np.newaxis].astype(dtype), K_star, op_version=opv),
-        op_version=opv,
-    )
+    # L and W are fixed after fitting. Solve once at conversion time so
+    # inference only needs a standard ONNX matrix multiplication.
+    projection = solve_triangular(op_est.L_, np.diag(op_est.W_sr_), lower=True)
+    v = OnnxMatMul(projection.astype(dtype), K_star, op_version=opv)
     v.set_onnx_name_prefix("solve")
 
     # var_f_star = self.kernel_.diag(X) - np.einsum("ij,ij->j", v, v)
