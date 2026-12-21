@@ -136,14 +136,17 @@ def convert_sklearn_svm_regressor(
                 scope, [svm_out, offset], operator.output_full_names[2], container
             )
 
-        pred = scope.get_unique_variable_name("float_prediction")
-        container.add_node("Sign", svm_out, pred, op_version=9)
-        apply_cast(
-            scope,
-            pred,
-            operator.output_full_names[0],
-            container,
-            to=onnx_proto.TensorProto.INT64,
+        # libsvm treats a decision score of exactly zero as an outlier.
+        zero = scope.get_unique_variable_name("zero_score")
+        inlier = scope.get_unique_variable_name("inlier")
+        outlier = scope.get_unique_variable_name("outlier")
+        positive = scope.get_unique_variable_name("positive")
+        container.add_initializer(zero, proto_dtype, [], [0.0])
+        container.add_initializer(inlier, onnx_proto.TensorProto.INT64, [], [1])
+        container.add_initializer(outlier, onnx_proto.TensorProto.INT64, [], [-1])
+        container.add_node("Greater", [svm_out, zero], positive)
+        container.add_node(
+            "Where", [positive, inlier, outlier], operator.output_full_names[0]
         )
     else:
         raise ValueError(
