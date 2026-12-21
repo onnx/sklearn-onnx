@@ -1555,6 +1555,35 @@ class TestNearestNeighbourConverter(unittest.TestCase):
             )
 
     @unittest.skipIf(KNNImputer is None, reason="new in 0.22")
+    @unittest.skipIf(TARGET_OPSET < 18, reason="KNNImputer requires opset 18")
+    @unittest.skipIf(
+        pv.Version(ort_version) <= pv.Version("1.16.0"),
+        reason="onnxruntime not recent enough",
+    )
+    def test_sklearn_knn_imputer_distance(self):
+        nan = numpy.nan
+        train = numpy.array(
+            [[0, 0, nan], [0, 4, nan], [4, 8, nan], [nan, 10, 1]],
+            dtype=numpy.float32,
+        )
+        # The first row uses inverse distances. The second has two exact
+        # matches. Neither row has a feature in common with the last donor.
+        test = numpy.array(
+            [[1, nan, nan], [0, nan, nan], [nan, nan, nan], [2, 3, 4]],
+            dtype=numpy.float32,
+        )
+        model = KNNImputer(n_neighbors=4, weights="distance").fit(train)
+        for opset in sorted({18, TARGET_OPSET}):
+            with self.subTest(opset=opset):
+                model_onnx = to_onnx(model, train[:1], target_opset=opset)
+                sess = InferenceSession(
+                    model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                for batch in (test, test[:1], test[1:2]):
+                    got = sess.run(None, {"X": batch})[0]
+                    assert_almost_equal(model.transform(batch), got, decimal=5)
+
+    @unittest.skipIf(KNNImputer is None, reason="new in 0.22")
     @unittest.skipIf(
         pv.Version(ort_version) <= pv.Version("1.16.0"),
         reason="onnxruntime not recent enough",
