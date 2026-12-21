@@ -305,11 +305,12 @@ def convert_sklearn_sgd_classifier(
     if proto_type != onnx_proto.TensorProto.DOUBLE:
         proto_type = onnx_proto.TensorProto.FLOAT
 
-    if np.issubdtype(classes.dtype, np.floating) or classes.dtype == np.bool_:
-        class_type = onnx_proto.TensorProto.INT32
-        classes = classes.astype(np.int32)
-    elif np.issubdtype(classes.dtype, np.signedinteger):
-        class_type = onnx_proto.TensorProto.INT32
+    if classes.dtype.kind in "biuf":
+        class_type = onnx_proto.TensorProto.INT64
+        try:
+            classes = np.array([int(label) for label in classes], dtype=np.int64)
+        except OverflowError as exc:
+            raise ValueError("SGDClassifier class labels must fit in int64.") from exc
     else:
         classes = np.array([s.encode("utf-8") for s in classes])
 
@@ -374,33 +375,13 @@ def convert_sklearn_sgd_classifier(
         op_domain="ai.onnx.ml",
         name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
     )
-    if class_type == onnx_proto.TensorProto.INT32:
-        reshaped_final_label_name = scope.get_unique_variable_name(
-            "reshaped_final_label"
-        )
-
-        apply_reshape(
-            scope,
-            final_label_name,
-            reshaped_final_label_name,
-            container,
-            desired_shape=(-1,),
-        )
-        apply_cast(
-            scope,
-            reshaped_final_label_name,
-            operator.outputs[0].full_name,
-            container,
-            to=onnx_proto.TensorProto.INT64,
-        )
-    else:
-        apply_reshape(
-            scope,
-            final_label_name,
-            operator.outputs[0].full_name,
-            container,
-            desired_shape=(-1,),
-        )
+    apply_reshape(
+        scope,
+        final_label_name,
+        operator.outputs[0].full_name,
+        container,
+        desired_shape=(-1,),
+    )
 
 
 register_converter(

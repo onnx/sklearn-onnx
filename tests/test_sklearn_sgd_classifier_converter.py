@@ -23,6 +23,55 @@ LOG_LOSS = "log_loss" if pv.Version(skl_version) >= pv.Version("1.1") else "log"
 
 
 class TestSGDClassifierConverter(unittest.TestCase):
+    def test_large_class_labels(self):
+        X = np.array([[-2], [-1], [1], [2]], dtype=np.float32)
+        for dtype in (np.int64, np.uint64, np.float64):
+            with self.subTest(dtype=dtype):
+                y = np.array([1, 1, 2**32 + 1, 2**32 + 1], dtype=dtype)
+                model = SGDClassifier(loss=LOG_LOSS, random_state=0).fit(X, y)
+                converted = convert_sklearn(
+                    model,
+                    initial_types=[("X", FloatTensorType([None, 1]))],
+                    options={id(model): {"zipmap": False}},
+                    target_opset=TARGET_OPSET,
+                )
+                session = InferenceSession(
+                    converted.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                labels, _ = session.run(None, {"X": X})
+                self.assertEqual(labels.dtype, np.int64)
+                assert_array_equal(labels, model.predict(X))
+
+    def test_multiclass_int64_labels_with_zipmap(self):
+        X = np.eye(3, dtype=np.float32)
+        y = np.array([-(2**63), 0, 2**63 - 1], dtype=np.int64)
+        model = SGDClassifier(loss=LOG_LOSS, random_state=0).fit(X, y)
+        converted = convert_sklearn(
+            model,
+            initial_types=[("X", FloatTensorType([None, 3]))],
+            target_opset=TARGET_OPSET,
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, probabilities = session.run(None, {"X": X})
+        self.assertEqual(labels.dtype, np.int64)
+        assert_array_equal(labels, model.predict(X))
+        for row in probabilities:
+            self.assertEqual(set(row), set(model.classes_))
+
+    def test_class_label_outside_int64(self):
+        X = np.array([[-2], [-1], [1], [2]], dtype=np.float32)
+        y = np.array([1, 1, 2**63, 2**63], dtype=np.uint64)
+        model = SGDClassifier(loss=LOG_LOSS, random_state=0).fit(X, y)
+        with self.assertRaisesRegex(ValueError, "must fit in int64"):
+            convert_sklearn(
+                model,
+                initial_types=[("X", FloatTensorType([None, 1]))],
+                options={id(model): {"zipmap": False}},
+                target_opset=TARGET_OPSET,
+            )
+
     def test_multiclass_log_loss_saturated_probabilities(self):
         model = SGDClassifier(loss=LOG_LOSS, random_state=0)
         model.fit(np.arange(6, dtype=np.float32).reshape(-1, 1), [0, 0, 1, 1, 2, 2])
