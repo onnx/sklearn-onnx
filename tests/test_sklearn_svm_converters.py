@@ -533,7 +533,7 @@ class TestSklearnSVM(unittest.TestCase):
         self.assertIsNotNone(model_onnx)
         dump_data_and_model(X, model, model_onnx, basename="SklearnNuSVRBool")
 
-    @unittest.skipIf(TARGET_OPSET < 9, reason="operator sign available since opset 9")
+    @unittest.skipIf(TARGET_OPSET < 9, reason="Where requires opset 9")
     def test_convert_oneclasssvm(self):
         model, X = self._fit_one_class_svm(OneClassSVM())
         model_onnx = convert_sklearn(
@@ -544,7 +544,23 @@ class TestSklearnSVM(unittest.TestCase):
         )
         dump_data_and_model(X, model, model_onnx, basename="SklearnBinOneClassSVM")
 
-    @unittest.skipIf(TARGET_OPSET < 9, reason="operator sign available since opset 9")
+    @unittest.skipIf(TARGET_OPSET < 9, reason="Where requires opset 9")
+    def test_oneclasssvm_zero_decision(self):
+        model = OneClassSVM(kernel="linear", nu=0.5).fit([[1.0], [3.0]])
+        X = numpy.array([[1.0], [2.0], [3.0]], dtype=numpy.float32)
+        converted = convert_sklearn(
+            model,
+            initial_types=[("input", FloatTensorType([None, 1]))],
+            target_opset=TARGET_OPSET,
+        )
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, decisions = session.run(None, {"input": X})
+        numpy.testing.assert_array_equal(decisions.ravel(), [-1.0, 0.0, 1.0])
+        numpy.testing.assert_array_equal(labels.ravel(), model.predict(X))
+
+    @unittest.skipIf(TARGET_OPSET < 9, reason="Where requires opset 9")
     def test_oneclasssvm_score_samples(self):
         model, X = self._fit_one_class_svm(OneClassSVM())
         converted = convert_sklearn(
