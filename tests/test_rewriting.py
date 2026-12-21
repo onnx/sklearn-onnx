@@ -6,7 +6,7 @@ import onnx
 import onnx.helper as oh
 import onnx.numpy_helper as onh
 from numpy.testing import assert_almost_equal
-from onnx.reference import ReferenceEvaluator
+from onnxruntime import InferenceSession
 
 
 class TestRewriting(unittest.TestCase):
@@ -15,7 +15,8 @@ class TestRewriting(unittest.TestCase):
             oh.make_graph(
                 [
                     oh.make_node("LpNormalization", ["X"], ["Y1"], axis=-1, p=1),
-                    oh.make_node("ReduceSum", ["X", "axis"], ["sa"]),
+                    oh.make_node("Abs", ["X"], ["abs_x"]),
+                    oh.make_node("ReduceSum", ["abs_x", "axis"], ["sa"]),
                     oh.make_node("Div", ["X", "sa"], ["Y2"]),
                 ],
                 "test",
@@ -29,10 +30,15 @@ class TestRewriting(unittest.TestCase):
             opset_imports=[oh.make_opsetid("", 18)],
             ir_version=10,
         )
-        ref = ReferenceEvaluator(model, verbose=0)
-        feeds = dict(X=np.array([[1, 1], [0, 1], [-1, 2]], dtype=np.float32))
-        res = ref.run(None, feeds)
-        assert_almost_equal(res[0], res[1])
+        # Older ONNX reference evaluators sum signed values for p=1.
+        session = InferenceSession(
+            model.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        x = np.array([[1, 1], [0, 1], [-1, 2], [1, -1]], dtype=np.float32)
+        expected = x / np.linalg.norm(x, ord=1, axis=-1, keepdims=True)
+        normalized, rewritten = session.run(None, {"X": x})
+        assert_almost_equal(normalized, expected)
+        assert_almost_equal(rewritten, expected)
 
 
 if __name__ == "__main__":
