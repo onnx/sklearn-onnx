@@ -239,6 +239,28 @@ class TestGLMRegressorConverter(unittest.TestCase):
         )
 
     @ignore_warnings(category=(FutureWarning, ConvergenceWarning))
+    def test_model_linear_regression64_nointercept(self):
+        for n_targets in [1, 2]:
+            with self.subTest(n_targets=n_targets):
+                model, X = fit_regression_model(
+                    linear_model.LinearRegression(fit_intercept=False),
+                    n_targets=n_targets,
+                )
+                model_onnx = convert_sklearn(
+                    model,
+                    "linear regression",
+                    [("input", DoubleTensorType([None, X.shape[1]]))],
+                    target_opset=TARGET_OPSET,
+                )
+                self.assertIn("elem_type: 11", str(model_onnx))
+                dump_data_and_model(
+                    X.astype(numpy.float64),
+                    model,
+                    model_onnx,
+                    basename=f"SklearnLinearRegression64NoIntercept{n_targets}-Dec4",
+                )
+
+    @ignore_warnings(category=(FutureWarning, ConvergenceWarning))
     def test_model_linear_regression_bool(self):
         model, X = fit_regression_model(linear_model.LinearRegression(), is_bool=True)
         model_onnx = convert_sklearn(
