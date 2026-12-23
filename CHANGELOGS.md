@@ -2,6 +2,10 @@
 
 ## 1.22.0
 
+* OneVsRestClassifier: predict from the decision function if the wrapped
+  classifier has no `predict_proba` (`SVC`, `LinearSVC`, `RidgeClassifier`, ...),
+  and use the threshold 0 for multilabel raw scores
+  [#1381](https://github.com/onnx/sklearn-onnx/pull/1381).
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
