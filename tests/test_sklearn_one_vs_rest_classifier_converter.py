@@ -6,21 +6,29 @@ import numpy as np
 from numpy.testing import assert_almost_equal
 from onnxruntime import InferenceSession, __version__ as ort_version
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
-from sklearn.linear_model import LogisticRegression, LinearRegression
+from sklearn.linear_model import (
+    LinearRegression,
+    LogisticRegression,
+    RidgeClassifier,
+    SGDClassifier,
+)
 from sklearn.multiclass import OneVsRestClassifier
 from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.datasets import make_classification
-from sklearn.model_selection import train_test_split
+from sklearn.discriminant_analysis import QuadraticDiscriminantAnalysis
+from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.svm import LinearSVC
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC, LinearSVC, NuSVC
 from sklearn.tree import DecisionTreeClassifier
 
 try:
     from sklearn.utils._testing import ignore_warnings
 except ImportError:
     from sklearn.utils.testing import ignore_warnings
-from skl2onnx import convert_sklearn
+from skl2onnx import convert_sklearn, to_onnx
 from skl2onnx.common.data_types import FloatTensorType, Int64TensorType
 from test_utils import (
     dump_data_and_model,
@@ -573,6 +581,101 @@ class TestOneVsRestClassifierConverter(unittest.TestCase):
         assert_almost_equal(exp, res[0])
         exp = model.decision_function(X_test)
         assert_almost_equal(exp, res[1][:, 1], decimal=5)
+
+    def _decision_data(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(120, 4)).astype(np.float32)
+        signal = X[:, 0] + X[:, 1] ** 2 - 0.6 + 0.3 * rng.normal(size=120)
+        labels = {
+            "binary": (signal > 0).astype(np.int64),
+            "string": np.where(signal > 0, "yes", "no"),
+            "multiclass": np.digitize(signal, [-0.2, 0.9]),
+            "multilabel": np.c_[signal > 0, X[:, 2] > 0, X[:, 3] > 0.7].astype(int),
+        }
+        return X, labels
+
+    def _run_ovr(self, model, X, opset=TARGET_OPSET, **options):
+        onx = to_onnx(
+            model,
+            X[:1],
+            options={id(model): {"zipmap": False, **options}},
+            target_opset=opset,
+        )
+        sess = InferenceSession(
+            onx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        return sess.run(None, {"X": X})
+
+    @ignore_warnings(category=warnings_to_skip)
+    def test_ovr_without_predict_proba(self):
+        X, labels = self._decision_data()
+        estimators = [
+            SVC(),
+            NuSVC(nu=0.2),
+            LinearSVC(),
+            RidgeClassifier(),
+            SGDClassifier(random_state=0),
+            make_pipeline(StandardScaler(), SVC()),
+            GridSearchCV(SVC(), {"C": [1]}, cv=2),
+            make_pipeline(StandardScaler(), GridSearchCV(SVC(), {"C": [1]}, cv=2)),
+            make_pipeline(
+                StandardScaler(),
+                make_pipeline(StandardScaler(), SGDClassifier(random_state=0)),
+            ),
+        ]
+        for estimator in estimators:
+            for kind, y in labels.items():
+                model = OneVsRestClassifier(estimator).fit(X, y)
+                scores = model.decision_function(X)
+                if scores.ndim == 1:
+                    scores = np.c_[-scores, scores]
+                for options in ({}, {"raw_scores": True}):
+                    with self.subTest(estimator=estimator, kind=kind, options=options):
+                        got = self._run_ovr(model, X, **options)
+                        self.assertEqual(model.predict(X).tolist(), got[0].tolist())
+                        assert_almost_equal(scores, got[1], decimal=3)
+
+    @ignore_warnings(category=warnings_to_skip)
+    def test_ovr_without_predict_proba_opsets(self):
+        X, labels = self._decision_data()
+        for opset in (11, 12, 15, TARGET_OPSET):
+            if opset > TARGET_OPSET:
+                continue
+            for kind, y in labels.items():
+                with self.subTest(opset=opset, kind=kind):
+                    model = OneVsRestClassifier(SVC()).fit(X, y)
+                    got = self._run_ovr(model, X, opset=opset)
+                    self.assertEqual(model.predict(X).tolist(), got[0].tolist())
+
+    @ignore_warnings(category=warnings_to_skip)
+    def test_ovr_multilabel_raw_scores_threshold(self):
+        X, labels = self._decision_data()
+        y = labels["multilabel"]
+        constant = y.copy()
+        constant[:, 0] = 0
+        for estimator in (LogisticRegression(), SVC()):
+            # If the first label is constant, scikit-learn uses 0.5 instead of 0.
+            for target in (y, constant):
+                with self.subTest(estimator=estimator, constant=target is constant):
+                    model = OneVsRestClassifier(estimator).fit(X, target)
+                    got = self._run_ovr(model, X, raw_scores=True)
+                    self.assertEqual(model.predict(X).tolist(), got[0].tolist())
+                    assert_almost_equal(model.decision_function(X), got[1], decimal=3)
+
+    @ignore_warnings(category=warnings_to_skip)
+    def test_ovr_raw_scores_not_available(self):
+        # No decision_function, or a converter that only returns probabilities.
+        X, labels = self._decision_data()
+        for estimator in (
+            DecisionTreeClassifier(max_depth=3, random_state=0),
+            QuadraticDiscriminantAnalysis(),
+        ):
+            for kind, y in labels.items():
+                with self.subTest(estimator=estimator, kind=kind):
+                    model = OneVsRestClassifier(estimator).fit(X, y)
+                    got = self._run_ovr(model, X, raw_scores=True)
+                    self.assertEqual(model.predict(X).tolist(), got[0].tolist())
+                    assert_almost_equal(model.predict_proba(X), got[1], decimal=3)
 
 
 if __name__ == "__main__":
