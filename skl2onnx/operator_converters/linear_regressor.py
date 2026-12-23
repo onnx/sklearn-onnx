@@ -71,7 +71,7 @@ def convert_sklearn_linear_regressor(
             coef, proto_dtype, model_coef.shape, model_coef.ravel().tolist()
         )
         intercept = scope.get_unique_variable_name("intercept")
-        value_intercept = op.intercept_.reshape((-1,))
+        value_intercept = np.asarray(op.intercept_).reshape((-1,))
         container.add_initializer(
             intercept,
             proto_dtype,
