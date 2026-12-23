@@ -3,8 +3,9 @@
 import numpy as np
 import onnx
 from sklearn import __version__ as sklearn_version
-from sklearn.base import is_regressor
-from sklearn.svm import LinearSVC
+from sklearn.base import is_classifier, is_regressor
+from sklearn.model_selection import GridSearchCV
+from sklearn.pipeline import Pipeline
 from ..proto import onnx_proto
 from ..common._apply_operation import (
     apply_argmax,
@@ -29,6 +30,21 @@ from ..common.utils_classifier import _finalize_converter_classes
 from ..common.data_types import guess_proto_type, Int64TensorType
 from ..algebra.onnx_ops import OnnxReshape, OnnxShape, OnnxSlice, OnnxTile
 from .._supported_operators import sklearn_operator_name_map
+
+
+def _nested_estimators(estimator):
+    """Returns the estimator and the ones it delegates its predictions to."""
+    estimators = [estimator]
+    while isinstance(estimators[-1], (GridSearchCV, Pipeline)):
+        last = estimators[-1]
+        estimators.append(
+            last.steps[-1][1] if isinstance(last, Pipeline) else last.best_estimator_
+        )
+    return estimators
+
+
+def _supports_raw_scores(container, estimator):
+    return container.has_options(_nested_estimators(estimator)[-1], "raw_scores")
 
 
 def _iteration_one_versus(
@@ -58,9 +74,13 @@ def _iteration_one_versus(
             )
         p1 = score_name.onnx_name
     else:
-        if container.has_options(estimator, "raw_scores"):
-            container.add_options(id(estimator), {"raw_scores": use_raw_scores})
-            scope.add_options(id(estimator), {"raw_scores": use_raw_scores})
+        if _supports_raw_scores(container, estimator):
+            for est in _nested_estimators(estimator):
+                options = {"raw_scores": use_raw_scores}
+                if container.has_options(est, "zipmap"):
+                    options["zipmap"] = False
+                container.add_options(id(est), options)
+                scope.add_options(id(est), options)
         label_name = scope.declare_local_variable("label_%d" % i, Int64TensorType())
         prob_name = scope.declare_local_variable("proba_%d" % i, cl_type())
         this_operator.outputs.append(label_name)
@@ -68,18 +88,15 @@ def _iteration_one_versus(
 
         # gets the probability for the class 1
         p1 = scope.get_unique_variable_name("probY_%d" % i)
-        if isinstance(estimator, LinearSVC):
-            apply_identity(scope, prob_name.onnx_name, p1, container)
-        else:
-            apply_slice(
-                scope,
-                prob_name.onnx_name,
-                p1,
-                container,
-                starts=[1],
-                ends=[2],
-                axes=[1],
-            )
+        apply_slice(
+            scope,
+            prob_name.onnx_name,
+            p1,
+            container,
+            starts=[1],
+            ends=[2],
+            axes=[1],
+        )
     return None, None, p1
 
 
@@ -100,7 +117,22 @@ def convert_one_vs_rest_classifier(
         proto_dtype = onnx_proto.TensorProto.FLOAT
     op = operator.raw_operator
     options = container.get_options(op, dict(raw_scores=False))
-    use_raw_scores = options["raw_scores"]
+    has_decision = all(hasattr(est, "decision_function") for est in op.estimators_)
+    has_proba = all(hasattr(est, "predict_proba") for est in op.estimators_)
+    if has_proba:
+        # Some converters only return probabilities.
+        use_raw_scores = (
+            options["raw_scores"]
+            and has_decision
+            and all(
+                _supports_raw_scores(container, est)
+                for est in op.estimators_
+                if is_classifier(est)
+            )
+        )
+    else:
+        # The decision function gives the only scores, and the labels.
+        use_raw_scores = has_decision
     probs_names = []
     cl_type = operator.inputs[0].type.__class__
     prob_shape = None
@@ -124,14 +156,13 @@ def convert_one_vs_rest_classifier(
         apply_concat(scope, probs_names, conc_name, container, axis=1)
 
         # builds the labels (matrix with integer)
-        # scikit-learn may use probabilities or raw score
-        # but ONNX converters only uses probabilities.
-        # https://github.com/scikit-learn/scikit-learn/sklearn/
-        # multiclass.py#L290
-        # Raw score would mean: scores = conc_name.
+        # The threshold is 0 for raw scores and 0.5 for probabilities. As in
+        # scikit-learn, the first estimator decides: it isn't a classifier
+        # if the first label is constant in the training data.
+        thresh = 0.0 if use_raw_scores and is_classifier(op.estimators_[0]) else 0.5
         thresh_name = scope.get_unique_variable_name("thresh")
         container.add_initializer(
-            thresh_name, proto_dtype, [1, len(op.classes_)], [0.5] * len(op.classes_)
+            thresh_name, proto_dtype, [1, len(op.classes_)], [thresh] * len(op.classes_)
         )
         scores = scope.get_unique_variable_name("threshed")
         apply_sub(scope, [conc_name, thresh_name], scores, container)
