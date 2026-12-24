@@ -369,20 +369,20 @@ def _parse_sklearn_column_transformer(scope, model, inputs, custom_parsers=None)
     for name, op, column_indices in model.transformers_:
         if op == "drop":
             continue
+        n_features = model.n_features_in_
         if isinstance(column_indices, slice):
-            column_indices = list(
-                range(
-                    column_indices.start if column_indices.start is not None else 0,
-                    column_indices.stop,
-                    column_indices.step if column_indices.step is not None else 1,
-                )
-            )
+            column_indices = list(range(*column_indices.indices(n_features)))
         elif isinstance(column_indices, (int, str)):
             column_indices = [column_indices]
         elif all(isinstance(i, (bool, np.bool_)) for i in column_indices):
             column_indices = [
                 i for i, selected in enumerate(column_indices) if selected
             ]
+        # Negative positions count from the last column.
+        column_indices = [
+            i + n_features if isinstance(i, int) and i < 0 else i
+            for i in column_indices
+        ]
         names = get_column_indices(column_indices, inputs, multiple=True)
 
         # Skip transforms which apply to no columns at all
