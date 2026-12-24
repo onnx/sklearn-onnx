@@ -6,11 +6,14 @@ from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
 from .._supported_operators import sklearn_operator_name_map
+from .id_op import _rename_zipmap_output
 
 
 def convert_sklearn_cast(
     scope: Scope, operator: Operator, container: ModelComponentContainer
 ):
+    if _rename_zipmap_output(operator, container):
+        return
     inp = operator.inputs[0]
     exptype = operator.outputs[0]
     res = exptype.type.to_onnx_type()
