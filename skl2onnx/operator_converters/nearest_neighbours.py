@@ -1043,11 +1043,13 @@ def make_calc_impute_donors(g: ModelComponentContainer, scope: Scope, itype: int
     return gr
 
 
-def make_calc_impute_weights(g: ModelComponentContainer, scope: Scope, itype: int):
+def make_calc_impute_weights(
+    g: ModelComponentContainer, scope: Scope, itype: int, weights: str
+):
     gr = ModelComponentContainer({"": g.main_opset}, as_function=True)
     donors_dist = gr.make_tensor_input("donors_dist")
     op = gr.get_op_builder(scope)
-    c_lifted_tensor_0 = op.Constant(
+    zero = op.Constant(
         value=from_array(
             np.array(0.0, dtype=tensor_dtype_to_np_dtype(itype)), name="value"
         ),
@@ -1061,8 +1063,19 @@ def make_calc_impute_weights(g: ModelComponentContainer, scope: Scope, itype: in
         ),
         outputs=["ones_like"],
     )
+    values = ones_like
+    if weights == "distance":
+        # If a row has exact matches, only those donors share its weight.
+        # Replace zero distances before taking the reciprocal.
+        exact = op.Equal(donors_dist, zero)
+        exact_weights = op.Cast(exact, to=itype)
+        has_exact = op.ReduceMax(
+            exact_weights, np.array([1], dtype=np.int64), keepdims=1
+        )
+        inverse = op.Reciprocal(op.Where(exact, ones_like, donors_dist))
+        values = op.Where(op.Greater(has_exact, zero), exact_weights, inverse)
     isnan = op.IsNaN(donors_dist, outputs=["isnan"])
-    output_0 = op.Where(isnan, c_lifted_tensor_0, ones_like, outputs=["output_0"])
+    output_0 = op.Where(isnan, zero, values, outputs=["output_0"])
     gr.make_tensor_output(output_0)
     g.make_local_function(
         container=gr, optimize=False, name="calc_impute_weights", domain="local_domain"
@@ -1737,12 +1750,6 @@ def convert_knn_imputer(
             f"Unable to convert KNNImputer when weights "
             f"is callable, knn_op.weights={knn_op.weights}"
         )
-    if knn_op.weights == "distance":
-        raise NotImplementedError(
-            "KNNImputer with distance as metric is not supported, "
-            "you may raise an issue at "
-            "https://github.com/onnx/sklearn-onnx/issues."
-        )
     # options = container.get_options(knn_op, dict(optim=None))
     # options are not used anymore
     training_data = knn_op._fit_X.astype(dtype)
@@ -1758,7 +1765,9 @@ def convert_knn_imputer(
     make_dict_idx_map(container, Scope("LF1"), itype=proto_type)
     make_dist_nan_euclidean(container, Scope("LF2"), itype=proto_type)
     make_calc_impute_donors(container, Scope("LF3"), itype=proto_type)
-    make_calc_impute_weights(container, Scope("LF4"), itype=proto_type)
+    make_calc_impute_weights(
+        container, Scope("LF4"), itype=proto_type, weights=knn_op.weights
+    )
     make_calc_impute_make_new_neights(container, Scope("LF5"), itype=proto_type)
     make_calc_impute(container, Scope("LF6"), itype=proto_type)
     make_knn_imputer_column_all_nan(container, Scope("LF7"), itype=proto_type)
