@@ -575,6 +575,33 @@ class TestSklearnPipeline(unittest.TestCase):
     @unittest.skipIf(
         ColumnTransformer is None, reason="ColumnTransformer not available in 0.19"
     )
+    def test_column_transformer_negative_and_open_slices(self):
+        train = numpy.array([[0, 10, -8, 3], [2, 20, 8, 5]], dtype=numpy.float32)
+        data = numpy.array([[0.5, 15, 4, 4], [1.5, 12, -4, 3.5]], dtype=numpy.float32)
+        for columns in [
+            [-1, 0],
+            [1, -2, -4],
+            slice(1, None),
+            slice(None, -1),
+            slice(-2, None),
+            slice(0, None, 2),
+        ]:
+            for remainder in ["drop", "passthrough"]:
+                with self.subTest(columns=columns, remainder=remainder):
+                    model = ColumnTransformer(
+                        [("scale", MinMaxScaler(), columns)], remainder=remainder
+                    ).fit(train)
+                    model_onnx = to_onnx(model, train[:1], target_opset=TARGET_OPSET)
+                    onnx.checker.check_model(model_onnx)
+                    session = InferenceSession(model_onnx.SerializeToString())
+                    result = session.run(None, {session.get_inputs()[0].name: data})[0]
+                    numpy.testing.assert_allclose(
+                        result, model.transform(data), rtol=1e-6, atol=1e-7
+                    )
+
+    @unittest.skipIf(
+        ColumnTransformer is None, reason="ColumnTransformer not available in 0.19"
+    )
     @ignore_warnings(category=FutureWarning)
     def test_column_transformer_drop(self):
         model, X = fit_classification_model(
