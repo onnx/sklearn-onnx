@@ -205,7 +205,7 @@ def convert_sklearn_gaussian_mixture(
     dtype = guess_numpy_type(X.type)
     if dtype != np.float64:
         dtype = np.float32
-    elif operator.target_opset < 11:
+    elif container.target_opset < 11:
         raise RuntimeError(
             "Some needed operators are not available below opset 11"
             " to convert model %r" % type(operator.raw_operator)
