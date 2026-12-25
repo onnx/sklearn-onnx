@@ -2,6 +2,7 @@
 
 ## 1.22.0
 
+* Convert FeatureUnion when a transformer is set to `"drop"`.
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`

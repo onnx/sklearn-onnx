@@ -328,6 +328,9 @@ def _parse_sklearn_feature_union(scope, model, inputs, custom_parsers=None):
     transformed_result_names = []
     # Encode each transform as our IR object
     for name, transform in model.transformer_list:
+        if isinstance(transform, str) and transform == "drop":
+            # A dropped transformer has no output.
+            continue
         transformed_result_names.append(
             _parse_sklearn(scope, transform, inputs, custom_parsers=custom_parsers)[0]
         )
