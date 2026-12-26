@@ -19,7 +19,7 @@ from ..common.tree_ensemble import (
     get_default_tree_classifier_attribute_pairs,
     get_default_tree_regressor_attribute_pairs,
 )
-from ..common.utils_classifier import get_label_classes
+from ..common.utils_classifier import add_single_class_outputs, get_label_classes
 from ..proto import onnx_proto
 from .decision_tree import (
     predict,
@@ -271,14 +271,19 @@ def convert_sklearn_random_forest_classifier(
                 ):
                     attr_pairs[k] = np.array(attr_pairs[k], dtype=attr_dtype).ravel()
 
-        container.add_node(
-            op_type,
-            input_name,
-            [operator.outputs[0].full_name, operator.outputs[1].full_name],
-            op_domain=op_domain,
-            op_version=op_version,
-            **attr_pairs,
-        )
+        # A single vote can be interpreted as a binary class index by the runtime.
+        # HistGradientBoostingClassifier still returns two scores for one class.
+        if hasattr(op, "estimators_") and len(classes) == 1:
+            add_single_class_outputs(scope, operator, container)
+        else:
+            container.add_node(
+                op_type,
+                input_name,
+                [operator.outputs[0].full_name, operator.outputs[1].full_name],
+                op_domain=op_domain,
+                op_version=op_version,
+                **attr_pairs,
+            )
 
         if not options.get("decision_path", False) and not options.get(
             "decision_leaf", False

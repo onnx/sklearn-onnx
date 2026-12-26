@@ -27,6 +27,7 @@ from ..common.data_types import (
     Int64TensorType,
 )
 from ..common._registration import register_converter
+from ..common.utils_classifier import add_single_class_outputs
 from .._supported_operators import sklearn_operator_name_map
 
 
@@ -392,6 +393,14 @@ def convert_sklearn_ada_boost_classifier(
     op = operator.raw_operator
     options = container.get_options(op, dict(raw_scores=False))
     use_raw_scores = options["raw_scores"]
+    if len(op.classes_) == 1:
+        # Older SAMME models sum the normalized votes even for a single class.
+        legacy_samme = (
+            getattr(op, "algorithm", None) == "SAMME" and _scikit_learn_before_131()
+        )
+        score = 0.0 if use_raw_scores and not legacy_samme else 1.0
+        add_single_class_outputs(scope, operator, container, score=score)
+        return
     classes = op.classes_
     class_type = onnx_proto.TensorProto.STRING
     if np.issubdtype(classes.dtype, np.floating):
