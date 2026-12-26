@@ -351,6 +351,25 @@ class TestGaussianMixtureConverter(unittest.TestCase):
             model, X, TARGET_OPSET, black_op={"ReduceLogSumExp", "ArgMax"}, decimal=2
         )
 
+    def test_gaussian_mixture_double_target_opset_dict(self):
+        X = load_iris().data
+        for model in [
+            GaussianMixture(n_components=3, random_state=0),
+            BayesianGaussianMixture(n_components=3, random_state=0),
+        ]:
+            with self.subTest(model=type(model).__name__):
+                model.fit(X)
+                onx = to_onnx(
+                    model, X[:1], target_opset={"": TARGET_OPSET, "ai.onnx.ml": 1}
+                )
+                sess = InferenceSession(
+                    onx.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                label, proba = sess.run(None, {"X": X})
+                np.testing.assert_array_equal(model.predict(X), label.ravel())
+                self.assertEqual(proba.dtype, np.float64)
+                np.testing.assert_allclose(model.predict_proba(X), proba, atol=1e-9)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
