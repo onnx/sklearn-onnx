@@ -82,6 +82,13 @@ def sklearn_threshold(dy, dtype, mode):
         (float)x <= y <=> x <= w
     """
     if mode == "BRANCH_LEQ":
+        if not np.isfinite(dy):
+            # A non-finite threshold (e.g. +inf, used by scikit-learn to
+            # separate missing values) compares the same way in float32
+            # and float64, so no adjustment is needed. Without this
+            # guard, eps is inf, np.nextafter yields NaN, and
+            # find_switch_point loops forever.
+            return np.float64(dy)
         if dtype == np.float32:
             fy = np.float32(dy)
             if fy == dy:

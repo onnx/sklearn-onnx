@@ -17,6 +17,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.datasets import make_classification, make_regression
 from skl2onnx.common.data_types import (
     BooleanTensorType,
+    DoubleTensorType,
     FloatTensorType,
     Int64TensorType,
 )
@@ -81,6 +82,43 @@ class TestSklearnDecisionTreeModels(unittest.TestCase):
                 np.testing.assert_allclose(
                     probabilities, np.stack(model.predict_proba(X))
                 )
+
+    @unittest.skipIf(
+        not _NAN_BEST_SPLITTER,
+        reason="scikit-learn < 1.3 does not accept NaN in DecisionTree",
+    )
+    def test_decision_tree_infinite_threshold_float64(self):
+        # Regression test: a tree trained on data with missing values can
+        # hold a +inf split threshold separating NaN from the rest.
+        # Converting it with float64 input used to loop forever in
+        # find_switch_point (eps=inf, np.nextafter yields NaN).
+        X = np.array([[0.0], [1.0], [np.nan], [0.0], [1.0], [np.nan]])
+        y = np.array([0, 0, 1, 0, 0, 1])
+        model = DecisionTreeClassifier(random_state=0).fit(X, y)
+        self.assertIn(np.inf, model.tree_.threshold)
+
+        model_onnx = convert_sklearn(
+            model,
+            initial_types=[("input", DoubleTensorType([None, 1]))],
+            target_opset=TARGET_OPSET,
+            options={"zipmap": False},
+        )
+        # The infinite threshold must be preserved in the converted model.
+        nodes_values = [
+            list(attr.floats)
+            for node in model_onnx.graph.node
+            for attr in node.attribute
+            if attr.name == "nodes_values"
+        ]
+        self.assertTrue(any(np.inf in values for values in nodes_values))
+        # onnxruntime rejects double probabilities from
+        # TreeEnsembleClassifier, so evaluate with the reference
+        # implementation instead.
+        from onnx.reference import ReferenceEvaluator
+
+        labels, probabilities = ReferenceEvaluator(model_onnx).run(None, {"input": X})
+        np.testing.assert_array_equal(labels, model.predict(X))
+        np.testing.assert_allclose(probabilities, model.predict_proba(X))
 
     @unittest.skipIf(
         pv.Version(ort_version) <= pv.Version("0.3.0"),
