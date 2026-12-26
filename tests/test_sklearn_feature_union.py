@@ -97,6 +97,29 @@ class TestSklearnAdaBoostModels(unittest.TestCase):
             X_test, model, model_onnx, basename="SklearnFeatureUnionTransformerWeights0"
         )
 
+    def test_feature_union_drop(self):
+        X = load_iris().data.astype(np.float32)
+        X_train, X_test = train_test_split(X, test_size=0.5, random_state=42)
+        for transformer_weights in [None, {"standard": 2, "dropped": 3}]:
+            with self.subTest(transformer_weights=transformer_weights):
+                model = FeatureUnion(
+                    [
+                        ("dropped", "drop"),
+                        ("standard", StandardScaler()),
+                        ("minmax", MinMaxScaler()),
+                    ],
+                    transformer_weights=transformer_weights,
+                ).fit(X_train)
+                model_onnx = convert_sklearn(
+                    model,
+                    "feature union",
+                    [("input", FloatTensorType([None, X_test.shape[1]]))],
+                    target_opset=TARGET_OPSET,
+                )
+                dump_data_and_model(
+                    X_test, model, model_onnx, basename="SklearnFeatureUnionDrop"
+                )
+
     def test_feature_union_transformer_weights_1(self):
         data = load_digits()
         X, y = data.data, data.target
