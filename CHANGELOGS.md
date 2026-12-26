@@ -2,6 +2,8 @@
 
 ## 1.22.0
 
+* Fix KNeighbors models with `weights="distance"` behaving like `weights="uniform"`
+  for opset 11 and later.
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`

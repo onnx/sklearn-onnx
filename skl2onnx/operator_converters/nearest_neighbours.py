@@ -135,12 +135,13 @@ def onnx_nearest_neighbors_indices_k(
             op_version=11,
             **kwargs_topk,
         )
-        if keep_distances:
+    if keep_distances:
+        if op_version < 11:
+            # TopK was applied to the negated distances.
             return (
                 node[1],
                 OnnxMul(node[0], np.array([-1], dtype=dtype), op_version=op_version),
             )
-    if keep_distances:
         return (node[1], node[0])
     return node[1]
 
@@ -655,11 +656,8 @@ def convert_nearest_neighbors_transform(
     ind = OnnxIdentity(
         top_indices, output_names=out[:1], op_version=container.target_opset
     )
-    dist = OnnxMul(
-        top_distances,
-        np.array([-1], dtype=dtype),
-        output_names=out[1:],
-        op_version=container.target_opset,
+    dist = OnnxIdentity(
+        top_distances, output_names=out[1:], op_version=container.target_opset
     )
 
     dist.add_to(scope, container)
@@ -691,7 +689,7 @@ def convert_k_neighbours_transformer(
     top_indices, top_dist = many[:2]
     top_dist = (
         OnnxReshapeApi13(
-            OnnxMul(top_dist, np.array([-1], dtype=dtype), op_version=op_version),
+            top_dist,
             np.array([-1, 1, k], dtype=np.int64),
             op_version=op_version,
         )

@@ -1830,6 +1830,22 @@ class TestNearestNeighbourConverter(unittest.TestCase):
         res = sess.run([output_name], {input_name: input_data})
         assert_almost_equal(dataft[:2], res[0][:2])
 
+    @unittest.skipIf(TARGET_OPSET < 11, reason="needs higher target_opset")
+    @ignore_warnings(category=DeprecationWarning)
+    def test_model_knn_regressor_weights_distance_values(self):
+        # With several neighbours the predictions must be weighted by 1 / distance.
+        rng = numpy.random.default_rng(0)
+        X = rng.random((100, 4)).astype(numpy.float32)
+        y = rng.random(100)
+        test = rng.random((50, 4)).astype(numpy.float32)
+        model = KNeighborsRegressor(weights="distance").fit(X, y)
+        model_onnx = to_onnx(model, X[:1], target_opset=TARGET_OPSET)
+        sess = InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        got = sess.run(None, {sess.get_inputs()[0].name: test})[0]
+        assert_almost_equal(model.predict(test), got.ravel(), decimal=5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
