@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import itertools
 import unittest
 import packaging.version as pv
 import numpy as np
@@ -13,14 +14,18 @@ from sklearn.tree import (
     ExtraTreeClassifier,
     ExtraTreeRegressor,
 )
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import (
+    AdaBoostClassifier,
+    ExtraTreesClassifier,
+    RandomForestClassifier,
+)
 from sklearn.datasets import make_classification, make_regression
 from skl2onnx.common.data_types import (
     BooleanTensorType,
     FloatTensorType,
     Int64TensorType,
 )
-from skl2onnx import convert_sklearn
+from skl2onnx import convert_sklearn, to_onnx
 from onnxruntime import __version__ as ort_version
 from test_utils import (
     binary_array_to_string,
@@ -508,6 +513,72 @@ class TestSklearnDecisionTreeModels(unittest.TestCase):
         dump_data_and_model(
             X, model, model_onnx, basename="SklearnDecisionTreeRegressorNan-Dec4"
         )
+
+    def _run_single_class(self, model, label, X, **options):
+        model.fit(X, np.full(len(X), label))
+        onx = to_onnx(
+            model, X[:1], options={id(model): options}, target_opset=TARGET_OPSET
+        )
+        if isinstance(label, str):
+            # Avoid an onnxruntime abort for one string class (onnxruntime#34803).
+            self.assertNotIn(
+                "TreeEnsembleClassifier", [node.op_type for node in onx.graph.node]
+            )
+        session = InferenceSession(
+            onx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        return session.run(None, {"X": X[:7]})
+
+    def test_single_class(self):
+        models = [
+            DecisionTreeClassifier(random_state=0),
+            ExtraTreeClassifier(random_state=0),
+            RandomForestClassifier(n_estimators=3, random_state=0),
+            ExtraTreesClassifier(n_estimators=3, random_state=0),
+            AdaBoostClassifier(random_state=0),
+        ]
+        data = np.random.default_rng(21).normal(size=(50, 5))
+        for model, label, dtype in itertools.product(
+            models, (7, "হ্যাঁ"), (np.float32, np.float64)
+        ):
+            with self.subTest(
+                model=type(model).__name__, label=label, dtype=dtype.__name__
+            ):
+                X = data.astype(dtype)
+                labels, probabilities = self._run_single_class(
+                    model, label, X, zipmap=False
+                )
+                np.testing.assert_array_equal(labels, model.predict(X[:7]))
+                np.testing.assert_array_equal(probabilities, model.predict_proba(X[:7]))
+                self.assertEqual(
+                    probabilities.dtype,
+                    np.float32 if isinstance(model, RandomForestClassifier) else dtype,
+                )
+
+    def test_single_class_options(self):
+        X = np.arange(20, dtype=np.float32).reshape(-1, 2)
+        tree = DecisionTreeClassifier(random_state=0)
+        labels, probabilities = self._run_single_class(tree, "হ্যাঁ", X)
+        self.assertEqual(labels.tolist(), ["হ্যাঁ"] * 7)
+        self.assertEqual(probabilities, [{"হ্যাঁ": 1.0}] * 7)
+
+        labels, _ = self._run_single_class(tree, "হ্যাঁ", X, nocl=True, zipmap=False)
+        np.testing.assert_array_equal(labels, np.zeros(7, dtype=np.int64))
+
+        boost = AdaBoostClassifier(random_state=0)
+        _, scores = self._run_single_class(boost, 7, X, raw_scores=True, zipmap=False)
+        np.testing.assert_array_equal(scores, boost.decision_function(X[:7]))
+
+    @unittest.skipIf(TARGET_OPSET < 12, reason="LabelEncoder")
+    def test_single_class_forest_paths(self):
+        X = np.arange(20, dtype=np.float32).reshape(-1, 2)
+        forest = RandomForestClassifier(n_estimators=3, random_state=0)
+        labels, _, paths, leaves = self._run_single_class(
+            forest, 7, X, decision_path=True, decision_leaf=True, zipmap=False
+        )
+        np.testing.assert_array_equal(labels, forest.predict(X[:7]))
+        self.assertEqual(paths.tolist(), [["1"] * 3] * 7)
+        np.testing.assert_array_equal(leaves, forest.apply(X[:7]))
 
 
 if __name__ == "__main__":
