@@ -14,7 +14,10 @@ def calculate_sklearn_label_binariser_output_shapes(operator):
     )
 
     N = operator.inputs[0].get_first_dimension()
-    operator.outputs[0].type = Int64TensorType([N, len(operator.raw_operator.classes_)])
+    model = operator.raw_operator
+    # Binary targets use one column, but two-label indicator matrices keep both.
+    width = 1 if model.y_type_ == "binary" else len(model.classes_)
+    operator.outputs[0].type = Int64TensorType([N, width])
 
 
 register_shape_calculator(

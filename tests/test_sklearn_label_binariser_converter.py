@@ -20,6 +20,7 @@ class TestSklearnLabelBinariser(unittest.TestCase):
         from test_utils import InferenceSessionEx
 
         cases = [
+            (np.array([0, 1, 0]), 1, 0),
             (np.array([7, 7, 7]), 1, 0),
             (np.array([7, 7, 7]), 5, -2),
             (np.array([1, 2, 3]), 16777217, -16777217),
@@ -33,7 +34,10 @@ class TestSklearnLabelBinariser(unittest.TestCase):
             result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[
                 0
             ]
-            np.testing.assert_array_equal(result, model.transform(x))
+            expected = model.transform(x)
+            shape = graph.graph.output[0].type.tensor_type.shape
+            self.assertEqual(shape.dim[1].dim_value, expected.shape[1])
+            np.testing.assert_array_equal(result, expected)
 
     def test_model_label_binariser_default(self):
         X = np.array([1, 2, 6, 4, 2])
