@@ -366,6 +366,31 @@ class TestSklearnMLPConverters(unittest.TestCase):
         assert_almost_equal(res[1], model.predict_proba(X_test), decimal=5)
         assert_almost_equal(res[0], model.predict(X_test), decimal=5)
 
+    @ignore_warnings(category=(ConvergenceWarning, FutureWarning))
+    def test_model_mlp_classifier_multilabel_two_labels(self):
+        model, X_test = fit_multilabel_classification_model(
+            MLPClassifier(random_state=42), n_classes=2, n_labels=1
+        )
+        expected_proba = model.predict_proba(X_test)
+        for zipmap in (False, True):
+            with self.subTest(zipmap=zipmap):
+                model_onnx = convert_sklearn(
+                    model,
+                    "mlp",
+                    [("input", FloatTensorType([None, X_test.shape[1]]))],
+                    options={id(model): {"zipmap": zipmap}},
+                    target_opset=TARGET_OPSET,
+                )
+                sess = InferenceSession(
+                    model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                label, proba = sess.run(None, {"input": X_test})
+                if zipmap:
+                    proba = np.array([[row[0], row[1]] for row in proba])
+                self.assertEqual(proba.shape, expected_proba.shape)
+                assert_almost_equal(proba, expected_proba, decimal=5)
+                assert_almost_equal(label, model.predict(X_test))
+
 
 if __name__ == "__main__":
     unittest.main()
