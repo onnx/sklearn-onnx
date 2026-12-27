@@ -13,6 +13,7 @@ from ..algebra.onnx_ops import (
     OnnxAdd,
     OnnxArgMin,
     OnnxCast,
+    OnnxRelu,
     OnnxSqrt,
     OnnxMul,
 )
@@ -56,7 +57,7 @@ def convert_sklearn_kmeans(
                      C^2 [k] --------> Add <----- Z [l, k]
                                         |
                                         v
-                 L [l] <-- ArgMin <--  Y2 [l, k] --> Sqrt --> Y2 [l, k]
+                 L [l] <-- ArgMin <--  Y2 [l, k] --> Relu --> Sqrt --> Y [l, k]
 
     *scikit-learn* code:
 
@@ -70,6 +71,7 @@ def convert_sklearn_kmeans(
         distances *= -2
         distances += XX[:, numpy.newaxis]
         distances += YY[numpy.newaxis, :]
+        numpy.maximum(distances, 0, out=distances)
         numpy.sqrt(distances, out=distances)
     """
     X = operator.inputs[0]
@@ -104,7 +106,7 @@ def convert_sklearn_kmeans(
     z = OnnxAdd(rs, gemm_out, op_version=opv)
     y2 = OnnxAdd(C2, z, op_version=opv)
     ll = OnnxArgMin(y2, axis=1, keepdims=0, output_names=out[:1], op_version=opv)
-    y2s = OnnxSqrt(y2, output_names=out[1:], op_version=opv)
+    y2s = OnnxSqrt(OnnxRelu(y2, op_version=opv), output_names=out[1:], op_version=opv)
     ll.add_to(scope, container)
     y2s.add_to(scope, container)
 

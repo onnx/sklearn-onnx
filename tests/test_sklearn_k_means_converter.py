@@ -30,6 +30,26 @@ class TestSklearnKMeansModel(unittest.TestCase):
             basename="SklearnKMeans-Dec4",
         )
 
+    def test_kmeans_distances_near_center(self):
+        X = numpy.array([[0.7]], dtype=numpy.float32)
+        # The next float32 after 0.7 gives a negative squared distance by rounding.
+        data = numpy.array([[0.70000005], [1.7]], dtype=numpy.float32)
+        for cls in (KMeans, MiniBatchKMeans):
+            with self.subTest(model=cls.__name__):
+                model = cls(n_clusters=1, n_init=1, max_iter=1, random_state=0).fit(X)
+                model_onnx = convert_sklearn(
+                    model,
+                    "kmeans",
+                    [("input", FloatTensorType([None, 1]))],
+                    target_opset=TARGET_OPSET,
+                )
+                dump_data_and_model(
+                    data,
+                    model,
+                    model_onnx,
+                    basename=f"Sklearn{cls.__name__}NearCenter",
+                )
+
     def test_kmeans_clustering_noshape(self):
         data = load_iris()
         X = data.data
