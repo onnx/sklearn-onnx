@@ -101,6 +101,23 @@ class TestSklearnTargetEncoderConverter(unittest.TestCase):
         not target_encoder_support(),
         reason="TargetEncoder was not available before 1.3",
     )
+    @unittest.skipIf(TARGET_OPSET < 9, reason="not available")
+    def test_target_encoder_missing_and_unknown_categories(self):
+        X = np.array([[np.nan, 0], [np.nan, 1], [0, 1], [1, 1]], dtype=np.float32)
+        y = np.array([1, 1, 0, 0])
+        X_test = np.array([[np.nan, np.nan], [0, 1], [2, 2]], dtype=np.float32)
+        model = TargetEncoder(smooth=0.0).fit(X, y)
+        model_onnx = to_onnx(model, X[:1], target_opset=TARGET_OPSET)
+        sess = onnxruntime.InferenceSession(
+            model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        got = sess.run(None, {"X": X_test})[0]
+        assert_almost_equal(model.transform(X_test), got)
+
+    @unittest.skipIf(
+        not target_encoder_support(),
+        reason="TargetEncoder was not available before 1.3",
+    )
     def test_target_encoder_twocats(self):
         data = [["cat2"], ["cat1"]]
         label = [0, 1]

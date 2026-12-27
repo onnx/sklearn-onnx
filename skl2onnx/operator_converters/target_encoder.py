@@ -85,6 +85,19 @@ def convert_sklearn_target_encoder(
             op_version=2,
             **attrs,
         )
+        if "keys_floats" in attrs and np.isnan(attrs["keys_floats"][-1]):
+            # Scikit-learn stores NaN last, but LabelEncoder v2 does not match it.
+            missing = scope.get_unique_variable_name("is_missing")
+            missing_code = scope.get_unique_variable_name("missing_code")
+            masked = scope.get_unique_variable_name("encoded_column")
+            container.add_node("IsNaN", feature_column.onnx_name, missing)
+            container.add_initializer(
+                missing_code, onnx_proto.TensorProto.FLOAT, [], [encodings[-1]]
+            )
+            container.add_node(
+                "Where", [missing, missing_code, label_encoder_output], masked
+            )
+            label_encoder_output = masked
         apply_reshape(
             scope,
             label_encoder_output,
