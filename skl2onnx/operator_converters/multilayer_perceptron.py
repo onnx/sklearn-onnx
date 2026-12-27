@@ -146,7 +146,9 @@ def convert_sklearn_mlp_classifier(
     else:
         classes = np.array([s.encode("utf-8") for s in classes])
 
-    if len(classes) == 2:
+    # A multilabel target with two labels also has two classes, but the network
+    # then already returns one probability per label.
+    if len(classes) == 2 and mlp_op.n_outputs_ == 1:
         unity_name = scope.get_unique_variable_name("unity")
         negative_class_proba_name = scope.get_unique_variable_name(
             "negative_class_proba"
