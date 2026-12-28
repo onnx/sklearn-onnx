@@ -353,8 +353,10 @@ def _transform_isotonic(scope, container, model, T, k, proto_type):
     knots_x = np.array(getattr(calibrators[k], atX), dtype=np.float64).ravel()
     knots_y = np.array(getattr(calibrators[k], atY), dtype=np.float64).ravel()
     if len(knots_x) == 1:
-        # constant calibrator, written as a flat segment
-        knots_x = np.hstack([knots_x, knots_x + 1])
+        # constant calibrator, written as a flat segment. Its threshold is the
+        # lowest double for a class the estimator never saw, where adding 1
+        # changes nothing and the segment would have no width.
+        knots_x = np.array([0.0, 1.0])
         knots_y = np.hstack([knots_y, knots_y])
 
     segment_x_name = scope.get_unique_variable_name("segment_x")

@@ -580,11 +580,13 @@ class TestSklearnCalibratedClassifierCVConverters(unittest.TestCase):
     @ignore_warnings(category=(FutureWarning, ConvergenceWarning, UserWarning))
     def test_model_calibrated_classifier_cv_frozen_without_class(self):
         X, y, X_test = self._missing_class_data([13] * 4)
-        for missing in [0, 3]:
-            with self.subTest(missing=missing):
+        for missing, method in itertools.product([0, 3], ["sigmoid", "isotonic"]):
+            with self.subTest(missing=missing, method=method):
                 keep = y != missing
                 base = LinearSVC(random_state=0).fit(X[keep], y[keep])
-                model = CalibratedClassifierCV(FrozenEstimator(base)).fit(X, y)
+                model = CalibratedClassifierCV(
+                    FrozenEstimator(base), method=method
+                ).fit(X, y)
                 model_onnx = convert_sklearn(
                     model,
                     initial_types=[("input", FloatTensorType([None, 2]))],
