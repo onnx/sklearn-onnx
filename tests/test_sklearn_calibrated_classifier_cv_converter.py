@@ -4,6 +4,7 @@
 Tests scikit-learn's CalibratedClassifierCV converters
 """
 
+import itertools
 import unittest
 import packaging.version as pv
 import numpy as np
@@ -522,6 +523,92 @@ class TestSklearnCalibratedClassifierCVConverters(unittest.TestCase):
                     )
                     res = sess.run(None, {"input": X_test})
                     assert_almost_equal(model.predict_proba(X_test), res[1], decimal=4)
+
+    @staticmethod
+    def _missing_class_data(counts):
+        # A class with a single row is missing from the training split of one fold.
+        rng = np.random.default_rng(0)
+        y = np.repeat(np.arange(len(counts)), counts)
+        centers = np.array([[0, 0], [3, 0], [0, 3], [3, 3]])[y]
+        X = (rng.normal(size=(len(y), 2)) + centers).astype(np.float32)
+        X_test = (rng.normal(size=(500, 2)) * 6).astype(np.float32)
+        return X, y, X_test
+
+    @ignore_warnings(category=(FutureWarning, ConvergenceWarning, UserWarning))
+    def test_model_calibrated_classifier_cv_fold_without_class(self):
+        labels = {
+            "int": np.array([2, 5, 9, 40]),
+            "str": np.array(["a", "b", "c", "d"]),
+        }
+        opsets = sorted({min(10, TARGET_OPSET), TARGET_OPSET})
+        for missing in [0, 1, 3]:
+            counts = [13] * 4
+            counts[missing] = 1
+            X, y, X_test = self._missing_class_data(counts)
+            for method, kind, opset in itertools.product(
+                ["sigmoid", "isotonic"], labels, opsets
+            ):
+                with self.subTest(
+                    missing=missing, method=method, labels=kind, opset=opset
+                ):
+                    model = CalibratedClassifierCV(
+                        LinearSVC(random_state=0), method=method
+                    ).fit(X, labels[kind][y])
+                    n_classes = [
+                        len(c.classes_)
+                        for c in (
+                            getattr(clf, "estimator", None) or clf.base_estimator
+                            for clf in model.calibrated_classifiers_
+                        )
+                    ]
+                    self.assertEqual(sorted(set(n_classes)), [3, 4])
+                    model_onnx = convert_sklearn(
+                        model,
+                        initial_types=[("input", FloatTensorType([None, 2]))],
+                        target_opset=opset,
+                        options={id(model): {"zipmap": False}},
+                    )
+                    sess = InferenceSession(
+                        model_onnx.SerializeToString(),
+                        providers=["CPUExecutionProvider"],
+                    )
+                    got = sess.run(None, {"input": X_test})
+                    assert_array_equal(model.predict(X_test), got[0])
+                    assert_allclose(model.predict_proba(X_test), got[1], atol=1e-5)
+
+    @unittest.skipIf(FrozenEstimator is None, reason="FrozenEstimator is missing")
+    @ignore_warnings(category=(FutureWarning, ConvergenceWarning, UserWarning))
+    def test_model_calibrated_classifier_cv_frozen_without_class(self):
+        X, y, X_test = self._missing_class_data([13] * 4)
+        for missing, method in itertools.product([0, 3], ["sigmoid", "isotonic"]):
+            with self.subTest(missing=missing, method=method):
+                keep = y != missing
+                base = LinearSVC(random_state=0).fit(X[keep], y[keep])
+                model = CalibratedClassifierCV(
+                    FrozenEstimator(base), method=method
+                ).fit(X, y)
+                model_onnx = convert_sklearn(
+                    model,
+                    initial_types=[("input", FloatTensorType([None, 2]))],
+                    target_opset=TARGET_OPSET,
+                    options={id(model): {"zipmap": False}},
+                )
+                sess = InferenceSession(
+                    model_onnx.SerializeToString(),
+                    providers=["CPUExecutionProvider"],
+                )
+                got = sess.run(None, {"input": X_test})
+                assert_array_equal(model.predict(X_test), got[0])
+                assert_allclose(model.predict_proba(X_test), got[1], atol=1e-5)
+
+    @ignore_warnings(category=(FutureWarning, ConvergenceWarning, UserWarning))
+    def test_model_calibrated_classifier_cv_binary_fold_of_multiclass(self):
+        X, y, _ = self._missing_class_data([20, 19, 1])
+        model = CalibratedClassifierCV(LinearSVC(random_state=0)).fit(X, y)
+        with self.assertRaisesRegex(NotImplementedError, "only 2 of the 3 classes"):
+            convert_sklearn(
+                model, initial_types=[("input", FloatTensorType([None, 2]))]
+            )
 
 
 @unittest.skipIf(

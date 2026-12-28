@@ -353,8 +353,10 @@ def _transform_isotonic(scope, container, model, T, k, proto_type):
     knots_x = np.array(getattr(calibrators[k], atX), dtype=np.float64).ravel()
     knots_y = np.array(getattr(calibrators[k], atY), dtype=np.float64).ravel()
     if len(knots_x) == 1:
-        # constant calibrator, written as a flat segment
-        knots_x = np.hstack([knots_x, knots_x + 1])
+        # constant calibrator, written as a flat segment. Its threshold is the
+        # lowest double for a class the estimator never saw, where adding 1
+        # changes nothing and the segment would have no width.
+        knots_x = np.array([0.0, 1.0])
         knots_y = np.hstack([knots_y, knots_y])
 
     segment_x_name = scope.get_unique_variable_name("segment_x")
@@ -540,6 +542,18 @@ def convert_calibrated_classifier_base_estimator(
     )
     prob_name = [None] * n_classes
 
+    # A class can be missing from the training split of a fold.
+    all_classes = operator.raw_operator.classes_
+    n_all_classes = len(all_classes)
+    if n_classes == 2 < n_all_classes and model.method != "temperature":
+        # scikit-learn returns wrong probabilities in this case, see
+        # https://github.com/scikit-learn/scikit-learn/issues/29551.
+        raise NotImplementedError(
+            "Unable to convert CalibratedClassifierCV(method=%r): one fold was "
+            "trained with only %d of the %d classes."
+            % (model.method, n_classes, n_all_classes)
+        )
+
     this_operator = scope.declare_local_operator(op_type, base_model)
     raw_scores = (
         container.has_options(base_model, "raw_scores")
@@ -668,6 +682,23 @@ def convert_calibrated_classifier_base_estimator(
         calc_prob_name = scope.get_unique_variable_name("calc_prob")
 
         apply_concat(scope, prob_name, concatenated_prob_name, container, axis=1)
+        if n_classes < n_all_classes:
+            # Like scikit-learn, give the missing classes probability 0. This comes
+            # before _handle_zeros, which spreads all-zero rows over every class.
+            fold_classes = np.asarray(base_model.classes_)
+            positions = (fold_classes[:, np.newaxis] == all_classes).astype(np.float32)
+            positions_name = scope.get_unique_variable_name("class_positions")
+            aligned_prob_name = scope.get_unique_variable_name("aligned_prob")
+            container.add_initializer(
+                positions_name, proto_type2, positions.shape, positions.ravel()
+            )
+            container.add_node(
+                "MatMul",
+                [concatenated_prob_name, positions_name],
+                aligned_prob_name,
+                name=scope.get_unique_operator_name("MatMul"),
+            )
+            concatenated_prob_name = aligned_prob_name
         if container.target_opset < 13:
             container.add_node(
                 "ReduceSum",
@@ -690,7 +721,7 @@ def convert_calibrated_classifier_base_estimator(
             container,
             concatenated_prob_name,
             reduced_prob_name,
-            n_classes,
+            n_all_classes,
             proto_type,
         )
         apply_div(
