@@ -7,7 +7,8 @@ import packaging.version as pv
 import numpy as np
 from sklearn import __version__ as skl_version
 from sklearn.linear_model import SGDClassifier
-from numpy.testing import assert_array_equal
+from numpy.testing import assert_allclose, assert_array_equal
+from onnx import checker
 from onnxruntime import InferenceSession, __version__ as ort_version
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import (
@@ -23,6 +24,70 @@ LOG_LOSS = "log_loss" if pv.Version(skl_version) >= pv.Version("1.1") else "log"
 
 
 class TestSGDClassifierConverter(unittest.TestCase):
+    def test_large_class_labels(self):
+        X = np.array([[-2], [-1], [1], [2]], dtype=np.float32)
+        for dtype in (np.int64, np.uint64, np.float64):
+            with self.subTest(dtype=dtype):
+                y = np.array([1, 1, 2**32 + 1, 2**32 + 1], dtype=dtype)
+                model = SGDClassifier(loss=LOG_LOSS, random_state=0).fit(X, y)
+                expected = model.predict(X)
+                assert_array_equal(expected, y)
+                converted = convert_sklearn(
+                    model,
+                    initial_types=[("X", FloatTensorType([None, 1]))],
+                    options={id(model): {"zipmap": False}},
+                    target_opset=TARGET_OPSET,
+                )
+                checker.check_model(converted, full_check=True)
+                session = InferenceSession(
+                    converted.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                labels, _ = session.run(None, {"X": X})
+                self.assertEqual(labels.dtype, np.int64)
+                assert_array_equal(labels, expected)
+
+    def test_multiclass_int64_labels_with_zipmap(self):
+        X = np.eye(3, dtype=np.float32)
+        y = np.array([-(2**63), 0, 2**63 - 1], dtype=np.int64)
+        model = SGDClassifier(loss=LOG_LOSS, random_state=0).fit(X, y)
+        expected = model.predict(X)
+        assert_array_equal(expected, y)
+        expected_proba = model.predict_proba(X)
+        converted = convert_sklearn(
+            model,
+            initial_types=[("X", FloatTensorType([None, 3]))],
+            target_opset=TARGET_OPSET,
+        )
+        checker.check_model(converted, full_check=True)
+        session = InferenceSession(
+            converted.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        labels, probabilities = session.run(None, {"X": X})
+        self.assertEqual(labels.dtype, np.int64)
+        assert_array_equal(labels, expected)
+        for row, exp_row in zip(probabilities, expected_proba):
+            self.assertEqual(set(row), set(model.classes_))
+            assert_allclose([row[cls] for cls in model.classes_], exp_row, atol=1e-5)
+
+    def test_class_label_outside_int64(self):
+        X = np.array([[-2], [-1], [1], [2]], dtype=np.float32)
+        y_uint = np.array([1, 1, 2**63, 2**63], dtype=np.uint64)
+        model_uint = SGDClassifier(loss=LOG_LOSS, random_state=0).fit(X, y_uint)
+        model_float = SGDClassifier(loss=LOG_LOSS, random_state=0).fit(
+            X, np.array([1.0, 1.0, 2.0, 2.0], dtype=np.float64)
+        )
+        model_float.classes_ = np.array([1.0, float(2**63)], dtype=np.float64)
+        for label, model in (("uint64", model_uint), ("float64", model_float)):
+            for zipmap in (False, True):
+                err = self.assertRaisesRegex(ValueError, "must fit in int64")
+                with self.subTest(dtype=label, zipmap=zipmap), err:
+                    convert_sklearn(
+                        model,
+                        initial_types=[("X", FloatTensorType([None, 1]))],
+                        options={id(model): {"zipmap": zipmap}},
+                        target_opset=TARGET_OPSET,
+                    )
+
     def test_multiclass_log_loss_saturated_probabilities(self):
         model = SGDClassifier(loss=LOG_LOSS, random_state=0)
         model.fit(np.arange(6, dtype=np.float32).reshape(-1, 1), [0, 0, 1, 1, 2, 2])
