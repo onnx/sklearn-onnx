@@ -15,10 +15,10 @@ def calculate_sklearn_one_hot_encoder_output_shapes(operator):
             infrequent = op._infrequent_indices[index]
             if infrequent is not None:
                 categories_len -= len(infrequent) - 1
-        if (
-            getattr(op, "drop_idx_", None) is not None
-            and op.drop_idx_[index] is not None
-        ):
+        drop_indices = getattr(op, "_drop_idx_after_grouping", None)
+        if drop_indices is None:
+            drop_indices = getattr(op, "drop_idx_", None)
+        if drop_indices is not None and drop_indices[index] is not None:
             categories_len -= 1
     instances = operator.inputs[0].get_first_dimension()
     if np.issubdtype(op.dtype, np.signedinteger):

@@ -4,8 +4,10 @@
 import numpy as np
 from sklearn import __version__ as sklearn_version
 from ..common._apply_operation import (
+    apply_add,
     apply_cast,
     apply_concat,
+    apply_mul,
     apply_reducesum,
     apply_reshape,
     apply_sub,
@@ -21,6 +23,17 @@ from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
 from ..proto import onnx_proto
+
+
+def _split_infrequent_categories(ohe_op, index, cats):
+    n_cats = None
+    if getattr(ohe_op, "_infrequent_enabled", False):
+        infrequent = ohe_op._infrequent_indices[index]
+        if infrequent is not None:
+            frequent = np.delete(cats, infrequent)
+            n_cats = len(frequent)
+            cats = np.concatenate((frequent, cats[infrequent]))
+    return cats, n_cats
 
 
 def convert_sklearn_one_hot_encoder(
@@ -54,13 +67,7 @@ def convert_sklearn_one_hot_encoder(
         index_inputs = 0
 
         for index, cats in enumerate(ohe_op.categories_):
-            n_cats = None
-            if ohe_op._infrequent_enabled:
-                infrequent = ohe_op._infrequent_indices[index]
-                if infrequent is not None:
-                    frequent = np.delete(cats, infrequent)
-                    n_cats = len(frequent)
-                    cats = np.concatenate((frequent, cats[infrequent]))
+            cats, n_cats = _split_infrequent_categories(ohe_op, index, cats)
             while sum(all_shapes[: index_inputs + 1]) <= index:
                 index_inputs += 1
             index_in_input = index - sum(all_shapes[:index_inputs])
@@ -108,14 +115,8 @@ def convert_sklearn_one_hot_encoder(
 
         enum_cats = []
         for index, cats in enumerate(ohe_op.categories_):
-            if (
-                ohe_op._infrequent_enabled
-                and ohe_op._infrequent_indices[index] is not None
-            ):
-                raise NotImplementedError(
-                    f"Infrequent categories are not implemented for {cats}."
-                )
-            enum_cats.append((True, index, inp.full_name, cats, inp.type, None))
+            cats, n_cats = _split_infrequent_categories(ohe_op, index, cats)
+            enum_cats.append((True, index, inp.full_name, cats, inp.type, n_cats))
 
     unknown_mode = ohe_op.handle_unknown
     if unknown_mode == "warn":
@@ -284,34 +285,7 @@ def convert_sklearn_one_hot_encoder(
                 "OneHotEncoder", name, ohe_output, op_domain="ai.onnx.ml", **attrs
             )
 
-        if (
-            hasattr(ohe_op, "drop_idx_")
-            and ohe_op.drop_idx_ is not None
-            and ohe_op.drop_idx_[index] is not None
-        ):
-            assert n_cats is None, (
-                "drop_idx_ not implemented where there infrequent_categories"
-            )
-            extracted_outputs_name = scope.get_unique_variable_name("extracted_outputs")
-            indices_to_keep_name = scope.get_unique_variable_name("indices_to_keep")
-            indices_to_keep = np.delete(
-                np.arange(len(categories)), ohe_op.drop_idx_[index]
-            )
-            container.add_initializer(
-                indices_to_keep_name,
-                onnx_proto.TensorProto.INT64,
-                indices_to_keep.shape,
-                indices_to_keep,
-            )
-            container.add_node(
-                "Gather",
-                [ohe_output, indices_to_keep_name],
-                extracted_outputs_name,
-                axis=-1,
-                name=scope.get_unique_operator_name("Gather"),
-            )
-            ohe_output, categories = extracted_outputs_name, indices_to_keep
-        elif n_cats is not None and not isinstance(
+        if n_cats is not None and not isinstance(
             inp_type, (FloatTensorType, DoubleTensorType)
         ):
             frequent = ohe_output
@@ -326,7 +300,16 @@ def convert_sklearn_one_hot_encoder(
                     apply_sub(scope, [one, count], rare, container)
                 else:
                     # All values, including unseen ones, share the only bucket.
-                    container.add_node("Max", [one, count], rare)
+                    if container.target_opset < 8:
+                        zero = scope.get_unique_variable_name("zero")
+                        zeros = scope.get_unique_variable_name("zeros")
+                        container.add_initializer(
+                            zero, onnx_proto.TensorProto.FLOAT, [1], [0.0]
+                        )
+                        apply_mul(scope, [count, zero], zeros, container)
+                        apply_add(scope, [zeros, one], rare, container)
+                    else:
+                        container.add_node("Max", [one, count], rare)
             else:
                 tail = ohe_output
                 if n_cats:
@@ -352,8 +335,32 @@ def convert_sklearn_one_hot_encoder(
             else:
                 ohe_output = rare
 
+        n_cols = len(categories) if n_cats is None else n_cats + 1
+        drop_indices = getattr(ohe_op, "_drop_idx_after_grouping", None)
+        if drop_indices is None:
+            drop_indices = getattr(ohe_op, "drop_idx_", None)
+        if drop_indices is not None and drop_indices[index] is not None:
+            extracted_outputs_name = scope.get_unique_variable_name("extracted_outputs")
+            indices_to_keep_name = scope.get_unique_variable_name("indices_to_keep")
+            indices_to_keep = np.delete(np.arange(n_cols), drop_indices[index])
+            container.add_initializer(
+                indices_to_keep_name,
+                onnx_proto.TensorProto.INT64,
+                indices_to_keep.shape,
+                indices_to_keep,
+            )
+            container.add_node(
+                "Gather",
+                [ohe_output, indices_to_keep_name],
+                extracted_outputs_name,
+                axis=-1,
+                name=scope.get_unique_operator_name("Gather"),
+            )
+            ohe_output = extracted_outputs_name
+            n_cols = len(indices_to_keep)
+
         result.append(ohe_output)
-        categories_len += len(categories) if n_cats is None else n_cats + 1
+        categories_len += n_cols
 
     if len(result) == 1:
         concat_result_name = result[0]
@@ -371,13 +378,32 @@ def convert_sklearn_one_hot_encoder(
             container,
             to=onnx_proto.TensorProto.INT64,
         )
-    apply_reshape(
-        scope,
-        reshape_input,
-        operator.output_full_names,
-        container,
-        desired_shape=(-1, categories_len),
-    )
+    if categories_len == 0:
+        if container.target_opset < 13:
+            container.add_node(
+                "Squeeze",
+                reshape_input,
+                operator.output_full_names,
+                axes=[1],
+                name=scope.get_unique_operator_name("Squeeze"),
+            )
+        else:
+            axes_name = scope.get_unique_variable_name("squeeze_axes")
+            container.add_initializer(axes_name, onnx_proto.TensorProto.INT64, [1], [1])
+            container.add_node(
+                "Squeeze",
+                [reshape_input, axes_name],
+                operator.output_full_names,
+                name=scope.get_unique_operator_name("Squeeze"),
+            )
+    else:
+        apply_reshape(
+            scope,
+            reshape_input,
+            operator.output_full_names,
+            container,
+            desired_shape=(-1, categories_len),
+        )
 
 
 register_converter("SklearnOneHotEncoder", convert_sklearn_one_hot_encoder)
