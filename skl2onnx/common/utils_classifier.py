@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import numbers
 import numpy as np
-from ._apply_operation import apply_cast, apply_reshape
+from ._apply_operation import apply_reshape
 from ..proto import onnx_proto
 
 
@@ -48,16 +49,29 @@ def get_label_classes(scope, op, node_names=False):
 
 
 def _finalize_converter_classes(
-    scope, argmax_output_name, output_full_name, container, classes, proto_dtype
+    scope, argmax_output_name, output_full_name, container, classes, proto_dtype=None
 ):
     """
     See :func:`convert_voting_classifier`.
     """
-    if np.issubdtype(classes.dtype, np.floating) or classes.dtype == np.bool_:
-        class_type = onnx_proto.TensorProto.INT32
-        classes = np.array(list(map(lambda x: int(x), classes)))
-    elif np.issubdtype(classes.dtype, np.signedinteger):
+    if classes.dtype.kind in "biuf" or (
+        classes.dtype.kind == "O"
+        and all(isinstance(label, (numbers.Real, bool, np.bool_)) for label in classes)
+    ):
         class_type = onnx_proto.TensorProto.INT64
+        int_labels = []
+        for label in classes:
+            if isinstance(label, (float, np.floating)) and (
+                not np.isfinite(label) or label != np.trunc(label)
+            ):
+                raise ValueError(
+                    "Class labels must be finite integer values when numeric."
+                )
+            int_labels.append(int(label))
+        try:
+            classes = np.array(int_labels, dtype=np.int64)
+        except OverflowError as exc:
+            raise ValueError("Class labels must fit in int64.") from exc
     else:
         classes = np.array([s.encode("utf-8") for s in classes])
         class_type = onnx_proto.TensorProto.STRING
@@ -76,36 +90,10 @@ def _finalize_converter_classes(
         name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
     )
 
-    output_shape = (-1,)
-    if class_type == onnx_proto.TensorProto.INT32:
-        cast2_result_name = scope.get_unique_variable_name("cast2_result")
-        reshaped_result_name = scope.get_unique_variable_name("reshaped_result")
-        apply_cast(
-            scope,
-            array_feature_extractor_result_name,
-            cast2_result_name,
-            container,
-            to=proto_dtype,
-        )
-        apply_reshape(
-            scope,
-            cast2_result_name,
-            reshaped_result_name,
-            container,
-            desired_shape=output_shape,
-        )
-        apply_cast(
-            scope,
-            reshaped_result_name,
-            output_full_name,
-            container,
-            to=onnx_proto.TensorProto.INT64,
-        )
-    else:  # int64 or string labels
-        apply_reshape(
-            scope,
-            array_feature_extractor_result_name,
-            output_full_name,
-            container,
-            desired_shape=output_shape,
-        )
+    apply_reshape(
+        scope,
+        array_feature_extractor_result_name,
+        output_full_name,
+        container,
+        desired_shape=(-1,),
+    )

@@ -12,7 +12,6 @@ from ..common._apply_operation import (
     apply_identity,
     apply_mul,
     apply_reciprocal,
-    apply_reshape,
     apply_sub,
 )
 from ..common.data_types import (
@@ -24,7 +23,7 @@ from ..common.data_types import (
 from ..common._registration import register_converter
 from ..common._topology import Scope, Operator
 from ..common._container import ModelComponentContainer
-from ..common.utils_classifier import get_label_classes
+from ..common.utils_classifier import _finalize_converter_classes, get_label_classes
 from ..proto import onnx_proto
 
 
@@ -300,25 +299,11 @@ def convert_sklearn_sgd_classifier(
     """Converter for SGDClassifier."""
     sgd_op = operator.raw_operator
     classes = get_label_classes(scope, sgd_op)
-    class_type = onnx_proto.TensorProto.STRING
     proto_type = guess_proto_type(operator.inputs[0].type)
     if proto_type != onnx_proto.TensorProto.DOUBLE:
         proto_type = onnx_proto.TensorProto.FLOAT
 
-    if classes.dtype.kind in "biuf":
-        class_type = onnx_proto.TensorProto.INT64
-        try:
-            classes = np.array([int(label) for label in classes], dtype=np.int64)
-        except OverflowError as exc:
-            raise ValueError("SGDClassifier class labels must fit in int64.") from exc
-    else:
-        classes = np.array([s.encode("utf-8") for s in classes])
-
-    classes_name = scope.get_unique_variable_name("classes")
     predicted_label_name = scope.get_unique_variable_name("predicted_label")
-    final_label_name = scope.get_unique_variable_name("final_label")
-
-    container.add_initializer(classes_name, class_type, classes.shape, classes)
 
     scores = _decision_function(scope, operator, container, sgd_op, proto_type)
     options = container.get_options(sgd_op, dict(raw_scores=False))
@@ -368,19 +353,13 @@ def convert_sklearn_sgd_classifier(
         axis=1,
         keepdims=1,
     )
-    container.add_node(
-        "ArrayFeatureExtractor",
-        [classes_name, predicted_label_name],
-        final_label_name,
-        op_domain="ai.onnx.ml",
-        name=scope.get_unique_operator_name("ArrayFeatureExtractor"),
-    )
-    apply_reshape(
+    _finalize_converter_classes(
         scope,
-        final_label_name,
+        predicted_label_name,
         operator.outputs[0].full_name,
         container,
-        desired_shape=(-1,),
+        classes,
+        proto_type,
     )
 
 

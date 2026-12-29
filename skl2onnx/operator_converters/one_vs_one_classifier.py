@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import numpy as np
 from sklearn.base import is_regressor
 from ..proto import onnx_proto
 from ..common._registration import register_converter
@@ -158,8 +157,6 @@ def convert_one_vs_one_classifier(
     winner = scope.get_unique_variable_name("winner")
     container.add_node("ArgMax", ovr_name.onnx_name, winner, axis=1, keepdims=0)
     classes = get_label_classes(scope, op)
-    if classes.dtype.kind in "buf":
-        classes = classes.astype(np.int64)
     _finalize_converter_classes(
         scope,
         winner,
