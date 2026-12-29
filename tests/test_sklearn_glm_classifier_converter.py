@@ -50,6 +50,37 @@ def skl12():
 
 
 class TestGLMClassifierConverter(unittest.TestCase):
+    def test_model_ridge_classifier_single_class(self):
+        for estimator in (linear_model.RidgeClassifier, linear_model.RidgeClassifierCV):
+            for dtype, tensor_type, label, fit_intercept in [
+                (np.float32, FloatTensorType, "yes", True),
+                (np.float32, FloatTensorType, 7, True),
+                (np.float64, DoubleTensorType, "yes", False),
+                (np.int64, Int64TensorType, 2**53 + 1, False),
+            ]:
+                with self.subTest(estimator=estimator, dtype=dtype, label=label):
+                    X = np.arange(1, 9, dtype=dtype).reshape(-1, 1)
+                    model = estimator(fit_intercept=fit_intercept).fit(
+                        X, np.full(len(X), label)
+                    )
+                    model_onnx = convert_sklearn(
+                        model,
+                        initial_types=[("input", tensor_type([None, 1]))],
+                        options={"zipmap": False},
+                        target_opset=TARGET_OPSET,
+                    )
+                    checker.check_model(model_onnx, full_check=True)
+                    sess = InferenceSession(model_onnx.SerializeToString())
+                    for batch in (X[:1], X[2:5]):
+                        labels, scores = sess.run(None, {"input": batch})
+                        np.testing.assert_array_equal(labels, model.predict(batch))
+                        np.testing.assert_allclose(
+                            scores,
+                            model.decision_function(batch).reshape(-1, 1),
+                            rtol=1e-5,
+                            atol=1e-6,
+                        )
+
     def test_model_logistic_regression_int64_labels(self):
         for dtype, tensor_type in [
             (np.float64, DoubleTensorType),

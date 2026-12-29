@@ -136,9 +136,27 @@ def convert_sklearn_linear_classifier(
     else:
         raise RuntimeError("Label vector must be a string or a integer tensor.")
 
+    # ONNX Runtime treats a single coefficient row as binary and requires
+    # two labels. A one-class Ridge model still has a real decision function
+    # (not necessarily constant when fit_intercept=False).
+    if number_of_classes == 1 and isinstance(op, (RidgeClassifier, RidgeClassifierCV)):
+        use_linear_op = False
+        use_raw_scores = True
+
     if not use_linear_op or type(operator.inputs[0].type) in (DoubleTensorType,):
         # Double -> double parameters not supported in ONNX LinearClassifier
+        input_name = operator.inputs[0].full_name
         proto_dtype = guess_proto_type(operator.inputs[0].type)
+        if proto_dtype in (onnx_proto.TensorProto.BOOL, onnx_proto.TensorProto.INT64):
+            proto_dtype = onnx_proto.TensorProto.FLOAT
+            input_name = scope.get_unique_variable_name("cast_input")
+            apply_cast(
+                scope,
+                operator.inputs[0].full_name,
+                input_name,
+                container,
+                to=proto_dtype,
+            )
         coef = scope.get_unique_variable_name("coef")
         model_coef = np.array(classifier_attrs["coefficients"], dtype=np.float64)
         model_coef = model_coef.reshape((number_of_classes, -1)).T
@@ -157,7 +175,7 @@ def convert_sklearn_linear_classifier(
         multiplied = scope.get_unique_variable_name("multiplied")
         container.add_node(
             "MatMul",
-            [operator.inputs[0].full_name, coef],
+            [input_name, coef],
             multiplied,
             name=scope.get_unique_operator_name("MatMul"),
         )
