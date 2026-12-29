@@ -26,10 +26,11 @@ from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression
 from skl2onnx import convert_sklearn, to_onnx
 from skl2onnx.common.data_types import (
+    DoubleTensorType,
+    FloatTensorType,
     Int32TensorType,
     Int64TensorType,
     StringTensorType,
-    FloatTensorType,
 )
 from skl2onnx.algebra.type_helper import guess_initial_types
 
@@ -739,6 +740,271 @@ class TestSklearnOneHotEncoderConverter(unittest.TestCase):
             verbose=False,
             basename="SklearnOneHotEncoderMixedStringIntDrop",
         )
+
+    @unittest.skipIf(
+        not skl12(), reason="min_frequency / max_categories require scikit-learn >= 1.2"
+    )
+    def test_single_input_infrequent_categories(self):
+        import onnx
+
+        # Single-column input (issue #1026)
+        train_1d = numpy.array(["a", "a", "b", "b", "c"]).reshape(-1, 1)
+        test_1d = numpy.array(["a", "b", "c", "d"]).reshape(-1, 1)
+        model_1d = OneHotEncoder(
+            sparse_output=False,
+            handle_unknown="infrequent_if_exist",
+            max_categories=2,
+        ).fit(train_1d)
+        onx_1d = convert_sklearn(
+            model_1d,
+            initial_types=[("catfeat", StringTensorType(shape=[None, 1]))],
+            target_opset=TARGET_OPSET,
+        )
+        onnx.checker.check_model(onx_1d, full_check=True)
+        expected_1d = model_1d.transform(test_1d)
+        self.assertEqual(
+            onx_1d.graph.output[0].type.tensor_type.shape.dim[1].dim_value,
+            expected_1d.shape[1],
+        )
+        sess_1d = InferenceSession(
+            onx_1d.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        got_1d = sess_1d.run(None, {"catfeat": test_1d})[0]
+        numpy.testing.assert_array_equal(got_1d, expected_1d)
+
+        # Single multi-column 2D input across dtypes, policies, and opsets
+        for dtype, tensor in (
+            (numpy.int32, Int32TensorType),
+            (numpy.int64, Int64TensorType),
+            (str, StringTensorType),
+            (numpy.float32, FloatTensorType),
+            (numpy.float64, DoubleTensorType),
+        ):
+            train = numpy.array(
+                [[1, 4, 1], [1, 4, 2], [2, 4, 3], [3, 4, 4]], dtype=dtype
+            )
+            data = numpy.array([[1, 4, 1], [2, 4, 2], [9, 9, 9]], dtype=dtype)
+            for policy, opset in product(
+                ("ignore", "infrequent_if_exist", "error"), (11, 18)
+            ):
+                with self.subTest(dtype=dtype, policy=policy, opset=opset):
+                    model = OneHotEncoder(
+                        min_frequency=2, handle_unknown=policy, sparse_output=False
+                    ).fit(train)
+                    graph = convert_sklearn(
+                        model,
+                        initial_types=[("X", tensor([None, 3]))],
+                        target_opset=opset,
+                    )
+                    onnx.checker.check_model(graph, full_check=True)
+                    sess = InferenceSession(
+                        graph.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    if policy == "error":
+                        with self.assertRaisesRegex(OrtFail, "(?i)unknown category"):
+                            sess.run(None, {"X": data})
+                        known = data[:-1]
+                    else:
+                        known = data
+                    result = sess.run(None, {"X": known})[0]
+                    numpy.testing.assert_array_equal(result, model.transform(known))
+                    self.assertEqual(
+                        graph.graph.output[0].type.tensor_type.shape.dim[1].dim_value, 4
+                    )
+
+        # Integer output dtype and Pipeline / ColumnTransformer wrapping single-input OHE
+        train_ct = numpy.array([["a", "x"], ["a", "y"], ["b", "y"], ["c", "z"]])
+        test_ct = numpy.array([["a", "x"], ["b", "z"], ["unseen", "unseen"]])
+        pipe = Pipeline(
+            [
+                (
+                    "ct",
+                    ColumnTransformer(
+                        [
+                            (
+                                "ohe",
+                                OneHotEncoder(
+                                    min_frequency=2,
+                                    handle_unknown="infrequent_if_exist",
+                                    dtype=numpy.int64,
+                                    sparse_output=False,
+                                ),
+                                [0, 1],
+                            )
+                        ]
+                    ),
+                )
+            ]
+        ).fit(train_ct)
+        onx_pipe = to_onnx(pipe, train_ct[:1], target_opset=TARGET_OPSET)
+        onnx.checker.check_model(onx_pipe, full_check=True)
+        sess_pipe = InferenceSession(
+            onx_pipe.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        got_pipe = sess_pipe.run(None, {"X": test_ct})[0]
+        expected_pipe = pipe.transform(test_ct)
+        self.assertEqual(got_pipe.dtype, numpy.int64)
+        numpy.testing.assert_array_equal(got_pipe, expected_pipe)
+
+        # Opset 7 with all-infrequent feature + infrequent_if_exist
+        train_rare = numpy.array([["a"], ["b"], ["c"]])
+        model_rare = OneHotEncoder(
+            min_frequency=2, handle_unknown="infrequent_if_exist", sparse_output=False
+        ).fit(train_rare)
+        onx_op7 = convert_sklearn(
+            model_rare,
+            initial_types=[("X", StringTensorType([None, 1]))],
+            target_opset=7,
+        )
+        onnx.checker.check_model(onx_op7, full_check=True)
+        sess_op7 = InferenceSession(
+            onx_op7.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        got_op7 = sess_op7.run(None, {"X": numpy.array([["a"], ["unseen"]])})[0]
+        numpy.testing.assert_array_equal(
+            got_op7, model_rare.transform(numpy.array([["a"], ["unseen"]]))
+        )
+
+    @unittest.skipIf(
+        not skl12(), reason="min_frequency / max_categories require scikit-learn >= 1.2"
+    )
+    @ignore_warnings(category=UserWarning)
+    def test_infrequent_categories_with_drop(self):
+        import onnx
+
+        # Feature 1 has infrequent 'x' at index 0 before frequent 'y', 'z',
+        # so drop_idx_[1] != _drop_idx_after_grouping[1].
+        train = numpy.array(
+            [
+                ["a", "x", "p"],
+                ["a", "y", "p"],
+                ["b", "y", "q"],
+                ["a", "z", "r"],
+                ["a", "z", "s"],
+                ["c", "z", "t"],
+            ]
+        )
+        test = numpy.array(
+            [
+                ["a", "x", "p"],
+                ["b", "y", "q"],
+                ["c", "z", "t"],
+                ["unseen", "unseen", "unseen"],
+            ]
+        )
+        for drop, policy, opset in product(
+            ("first", "if_binary", ["a", "z", "p"]),
+            ("ignore", "infrequent_if_exist", "error"),
+            (11, 18),
+        ):
+            with self.subTest(drop=drop, policy=policy, opset=opset):
+                model = OneHotEncoder(
+                    min_frequency=2,
+                    drop=drop,
+                    handle_unknown=policy,
+                    sparse_output=False,
+                ).fit(train)
+                onx = to_onnx(model, train[:1], target_opset=opset)
+                onnx.checker.check_model(onx, full_check=True)
+                sess = InferenceSession(
+                    onx.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                if policy == "error":
+                    with self.assertRaisesRegex(OrtFail, "(?i)unknown category"):
+                        sess.run(None, {"X": test})
+                    sample = test[:-1]
+                else:
+                    sample = test
+                expected = model.transform(sample)
+                self.assertEqual(
+                    onx.graph.output[0].type.tensor_type.shape.dim[1].dim_value,
+                    expected.shape[1],
+                )
+                got = sess.run(None, {"X": sample})[0]
+                numpy.testing.assert_array_equal(got, expected)
+
+        # Float32 and float64 inputs with infrequent categories + drop='first'
+        for dtype in (numpy.float32, numpy.float64):
+            with self.subTest(dtype=dtype):
+                train_f = numpy.array(
+                    [[1, 10], [1, 20], [2, 20], [1, 30], [1, 30], [3, 30]],
+                    dtype=dtype,
+                )
+                test_f = numpy.array([[1, 10], [2, 20], [3, 30], [99, 99]], dtype=dtype)
+                model_f = OneHotEncoder(
+                    min_frequency=2,
+                    drop="first",
+                    handle_unknown="infrequent_if_exist",
+                    sparse_output=False,
+                ).fit(train_f)
+                onx_f = to_onnx(model_f, train_f[:1], target_opset=TARGET_OPSET)
+                onnx.checker.check_model(onx_f, full_check=True)
+                expected_f = model_f.transform(test_f)
+                self.assertEqual(
+                    onx_f.graph.output[0].type.tensor_type.shape.dim[1].dim_value,
+                    expected_f.shape[1],
+                )
+                sess_f = InferenceSession(
+                    onx_f.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                got_f = sess_f.run(None, {"X": test_f})[0]
+                numpy.testing.assert_array_equal(got_f, expected_f)
+
+        # Multi-input where one feature has all infrequent categories + drop='first'
+        train_mix = numpy.array([["a", "x"], ["b", "x"], ["c", "y"], ["d", "y"]])
+        model_mix = OneHotEncoder(
+            min_frequency=2,
+            drop="first",
+            handle_unknown="ignore",
+            sparse_output=False,
+        ).fit(train_mix)
+        onx_mix = convert_sklearn(
+            model_mix,
+            initial_types=[
+                ("A", StringTensorType([None, 1])),
+                ("B", StringTensorType([None, 1])),
+            ],
+            target_opset=TARGET_OPSET,
+        )
+        onnx.checker.check_model(onx_mix, full_check=True)
+        expected_mix = model_mix.transform(train_mix)
+        self.assertEqual(
+            onx_mix.graph.output[0].type.tensor_type.shape.dim[1].dim_value,
+            expected_mix.shape[1],
+        )
+        sess_mix = InferenceSession(
+            onx_mix.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        got_mix = sess_mix.run(None, {"A": train_mix[:, :1], "B": train_mix[:, 1:]})[0]
+        numpy.testing.assert_array_equal(got_mix, expected_mix)
+
+        # All features all-infrequent + drop='first' -> 0 output columns across opsets
+        train_zero = numpy.array([["a"], ["b"], ["c"]])
+        model_zero = OneHotEncoder(
+            min_frequency=2,
+            drop="first",
+            handle_unknown="infrequent_if_exist",
+            sparse_output=False,
+        ).fit(train_zero)
+        for opset in (7, 11, 18):
+            with self.subTest(all_dropped_opset=opset):
+                onx_zero = convert_sklearn(
+                    model_zero,
+                    initial_types=[("X", StringTensorType([None, 1]))],
+                    target_opset=opset,
+                )
+                onnx.checker.check_model(onx_zero, full_check=True)
+                expected_zero = model_zero.transform(train_zero)
+                self.assertEqual(
+                    onx_zero.graph.output[0].type.tensor_type.shape.dim[1].dim_value,
+                    0,
+                )
+                sess_zero = InferenceSession(
+                    onx_zero.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                got_zero = sess_zero.run(None, {"X": train_zero})[0]
+                self.assertEqual(got_zero.shape, expected_zero.shape)
+                numpy.testing.assert_array_equal(got_zero, expected_zero)
 
 
 if __name__ == "__main__":
