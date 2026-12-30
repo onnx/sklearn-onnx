@@ -61,6 +61,29 @@ def skl12():
 
 
 class TestSklearnOneHotEncoderConverter(unittest.TestCase):
+    def test_sparse_missing_values(self):
+        from test_utils import InferenceSessionEx
+
+        train = numpy.array([[1, 2], [2, 3], [3, 1]], dtype=numpy.int64)
+        x = numpy.array([[1, 3], [2, 1], [4, 5]], dtype=numpy.int64)
+        model = OneHotEncoder(handle_unknown="ignore", drop="first").fit(train)
+        expected = model.transform(x).toarray()
+        for options in (None, {id(model): {"nan": True}}):
+            graph = to_onnx(model, train[:1], options=options, target_opset=18)
+            result = InferenceSessionEx(graph.SerializeToString()).run(None, {"X": x})[
+                0
+            ]
+            reference = (
+                numpy.where(expected, expected, numpy.nan) if options else expected
+            )
+            numpy.testing.assert_array_equal(result, reference)
+
+    def test_nan_integer_output(self):
+        x = numpy.array([[1], [2]], dtype=numpy.int64)
+        model = OneHotEncoder(dtype=numpy.int64).fit(x)
+        with self.assertRaisesRegex(ValueError, "floating"):
+            to_onnx(model, x, options={id(model): {"nan": True}})
+
     def test_exported_unknown_numeric_categories(self):
         import numpy as np
         from skl2onnx import to_onnx
