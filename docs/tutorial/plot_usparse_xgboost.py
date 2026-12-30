@@ -274,6 +274,13 @@ print(data_dense[-1]["pipe"].steps[0][-1].transform(df)[:2])
 #
 # Let's keep sparse data in the scikit-learn pipeline but
 # replace null values by nan in the onnx graph.
+#
+# The same option is available for a fitted *OneHotEncoder*. For example,
+# if a *ColumnTransformer* named *ct* has a categorical branch named
+# *cat*, pass ``options={id(ct.named_transformers_["cat"]): {"nan": True}}``
+# to *to_onnx*. This leaves numeric columns in other branches untouched.
+# Check that ``ct.sparse_output_`` is true and that the next estimator
+# treats absent entries as missing. Keep the default zeros for dense data.
 
 data_dense = make_pipelines(df, y, sparse_threshold=1.0, replace_nan=True)
 stat = pandas.DataFrame(data_dense).drop(["model_onnx", "pipe"], axis=1)

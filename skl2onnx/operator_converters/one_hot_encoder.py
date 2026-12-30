@@ -30,6 +30,13 @@ def convert_sklearn_one_hot_encoder(
     Converts *OneHotEncoder* into ONNX.
     It supports multiple inputs of types
     string or int64.
+
+    Set ``options={id(encoder): {"nan": True}}`` to emit NaN instead of
+    zero for inactive categories, including ignored unknown categories.
+    Use this only when a downstream estimator such as XGBoost learned
+    to treat absent sparse entries as missing. A ColumnTransformer may
+    densify its output, so check its fitted ``sparse_output_`` first.
+    The default is to emit zeros.
     """
     ohe_op = operator.raw_operator
 
@@ -362,7 +369,24 @@ def convert_sklearn_one_hot_encoder(
         apply_concat(scope, result, concat_result_name, container, axis=-1)
 
     reshape_input = concat_result_name
-    if np.issubdtype(ohe_op.dtype, np.signedinteger):
+    if container.get_options(ohe_op, dict(nan=False))["nan"]:
+        if not np.issubdtype(ohe_op.dtype, np.floating):
+            raise ValueError("OneHotEncoder with nan=True requires a floating dtype.")
+        if container.target_opset < 9:
+            raise ValueError("OneHotEncoder with nan=True requires opset >= 9.")
+        # Apply once after dropping and grouping categories, while values
+        # are still binary. Casting to bool also works before Equal opset 11.
+        active = scope.get_unique_variable_name("active")
+        apply_cast(
+            scope, concat_result_name, active, container, to=onnx_proto.TensorProto.BOOL
+        )
+        missing = scope.get_unique_variable_name("missing")
+        container.add_initializer(missing, onnx_proto.TensorProto.FLOAT, [1], [np.nan])
+        reshape_input = scope.get_unique_variable_name("encoded")
+        container.add_node(
+            "Where", [active, concat_result_name, missing], reshape_input
+        )
+    elif np.issubdtype(ohe_op.dtype, np.signedinteger):
         reshape_input = scope.get_unique_variable_name("cast")
         apply_cast(
             scope,
@@ -380,4 +404,8 @@ def convert_sklearn_one_hot_encoder(
     )
 
 
-register_converter("SklearnOneHotEncoder", convert_sklearn_one_hot_encoder)
+register_converter(
+    "SklearnOneHotEncoder",
+    convert_sklearn_one_hot_encoder,
+    options={"nan": [True, False]},
+)
