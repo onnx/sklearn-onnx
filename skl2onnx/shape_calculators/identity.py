@@ -11,3 +11,6 @@ def calculate_sklearn_identity(operator):
 
 
 register_shape_calculator("SklearnIdentity", calculate_sklearn_identity)
+register_shape_calculator(
+    "SklearnTransformedTargetRegressor", calculate_sklearn_identity
+)
