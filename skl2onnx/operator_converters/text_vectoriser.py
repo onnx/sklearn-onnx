@@ -177,7 +177,7 @@ def convert_sklearn_text_vectorizer(
     If the regular expression is not specified and if
     the instance of TfidfVectorizer is using the default
     pattern ``(?u)\\\\b\\\\w\\\\w+\\\\b``, it is replaced by
-    ``[a-zA-Z0-9_]+``. Any other case has to be
+    ``[a-zA-Z0-9_]{2,}``. Any other case has to be
     manually handled.
 
     Regular expression ``[^\\\\\\\\n]`` is used to split
@@ -237,7 +237,7 @@ def convert_sklearn_text_vectorizer(
         if options["separators"] == "DEFAULT" and options["tokenexp"] is None:
             regex = op.token_pattern
             if regex == default_pattern:
-                regex = "[a-zA-Z0-9_]+"
+                regex = "[a-zA-Z0-9_]{2,}"
             default_separators = None
         elif options["tokenexp"] is not None:
             if options["tokenexp"]:
@@ -245,7 +245,7 @@ def convert_sklearn_text_vectorizer(
             else:
                 regex = op.token_pattern
                 if regex == default_pattern:
-                    regex = "[a-zA-Z0-9_]+"
+                    regex = "[a-zA-Z0-9_]{2,}"
             default_separators = None
         else:
             regex = None
