@@ -69,6 +69,7 @@ from . import target_encoder
 from . import text_vectoriser
 from . import tfidf_transformer
 from . import tfidf_vectoriser
+from . import transformed_target_regressor
 from . import tuned_threshold_classifier
 from . import voting_classifier
 from . import voting_regressor
@@ -141,6 +142,7 @@ __all__ = [
     text_vectoriser,
     tfidf_transformer,
     tfidf_vectoriser,
+    transformed_target_regressor,
     tuned_threshold_classifier,
     voting_classifier,
     voting_regressor,

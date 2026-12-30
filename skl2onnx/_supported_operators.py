@@ -324,6 +324,7 @@ except ImportError:
         HistGradientBoostingClassifier = None
 
 from sklearn.random_projection import GaussianRandomProjection
+from sklearn.compose import TransformedTargetRegressor
 
 try:
     from sklearn.compose import ColumnTransformer
@@ -512,6 +513,7 @@ def build_sklearn_operator_name_map():
             SVR,
             TfidfVectorizer,
             TfidfTransformer,
+            TransformedTargetRegressor,
             TruncatedSVD,
             TunedThresholdClassifierCV,
             TweedieRegressor,

@@ -5,6 +5,7 @@ import numpy as np
 
 from sklearn import pipeline
 from sklearn.base import ClassifierMixin, ClusterMixin, is_classifier
+from sklearn.compose import TransformedTargetRegressor
 
 try:
     from sklearn.base import OutlierMixin
@@ -315,6 +316,18 @@ def _parse_sklearn_pipeline(scope, model, inputs, custom_parsers=None):
             scope.add_options(id(step[1]), options)
         inputs = _parse_sklearn(scope, step[1], inputs, custom_parsers=custom_parsers)
     return inputs
+
+
+def _parse_sklearn_transformed_target_regressor(
+    scope, model, inputs, custom_parsers=None
+):
+    # Only the fitted regressor and inverse transform participate in prediction.
+    predictions = _parse_sklearn(
+        scope, model.regressor_, inputs, custom_parsers=custom_parsers
+    )
+    return _parse_sklearn_simple_model(
+        scope, model, predictions, custom_parsers=custom_parsers
+    )
 
 
 def _parse_sklearn_feature_union(scope, model, inputs, custom_parsers=None):
@@ -940,6 +953,7 @@ def build_sklearn_parsers_map():
         GridSearchCV: _parse_sklearn_grid_search_cv,
         MultiOutputClassifier: _parse_sklearn_multi_output_classifier,
         RandomTreesEmbedding: _parse_sklearn_random_trees_embedding,
+        TransformedTargetRegressor: _parse_sklearn_transformed_target_regressor,
     }
     if ColumnTransformer is not None:
         map_parser[ColumnTransformer] = _parse_sklearn_column_transformer
