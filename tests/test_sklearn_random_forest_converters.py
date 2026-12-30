@@ -123,6 +123,26 @@ class TestSklearnTreeEnsembleModels(unittest.TestCase):
             + "_mismatched_estimator_counts",
         )
 
+    def test_forest_regressor_double_output(self):
+        X = numpy.arange(24, dtype=numpy.float64).reshape(-1, 1)
+        y = X.ravel() + 1
+        for model in (
+            RandomForestRegressor(n_estimators=3, random_state=0),
+            ExtraTreesRegressor(n_estimators=3, random_state=0),
+            HistGradientBoostingRegressor(
+                loss="poisson", max_iter=3, min_samples_leaf=2, random_state=0
+            ),
+        ):
+            with self.subTest(model=model):
+                model.fit(X, y)
+                model_onnx = to_onnx(model, X[:1], target_opset=TARGET_OPSET)
+                session = InferenceSession(
+                    model_onnx.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                got = session.run(None, {session.get_inputs()[0].name: X})[0]
+                self.assertEqual(got.dtype, numpy.float64)
+                numpy.testing.assert_allclose(got.ravel(), model.predict(X), rtol=1e-5)
+
     @ignore_warnings(category=FutureWarning)
     def test_random_forest_regressor_mismatches(self):
         iris = load_iris()

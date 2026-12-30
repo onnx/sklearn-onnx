@@ -11,7 +11,12 @@ from ..common._apply_operation import (
     apply_reshape,
     apply_transpose,
 )
-from ..common.data_types import BooleanTensorType, Int64TensorType, guess_numpy_type
+from ..common.data_types import (
+    BooleanTensorType,
+    DoubleTensorType,
+    Int64TensorType,
+    guess_numpy_type,
+)
 from ..common._registration import register_converter
 from ..common.tree_ensemble import (
     add_tree_to_attribute_pairs,
@@ -548,10 +553,15 @@ def convert_sklearn_random_forest_regressor_converter(
     # through a log link: prediction = exp(raw prediction).
     link = getattr(getattr(op, "_loss", None), "link", None)
     log_link = hasattr(op, "_predictors") and type(link).__name__ == "LogLink"
-    tree_output = (
+    prediction = (
         scope.get_unique_variable_name("raw_prediction")
         if log_link
         else operator.outputs[0].full_name
+    )
+    # TreeEnsembleRegressor returns float even for double inputs.
+    cast_output = isinstance(operator.outputs[0].type, DoubleTensorType)
+    tree_output = (
+        scope.get_unique_variable_name("tree_output") if cast_output else prediction
     )
 
     container.add_node(
@@ -562,8 +572,12 @@ def convert_sklearn_random_forest_regressor_converter(
         op_version=op_version,
         **attrs,
     )
+    if cast_output:
+        apply_cast(
+            scope, tree_output, prediction, container, to=onnx_proto.TensorProto.DOUBLE
+        )
     if log_link:
-        apply_exp(scope, tree_output, operator.outputs[0].full_name, container)
+        apply_exp(scope, prediction, operator.outputs[0].full_name, container)
 
     if hasattr(op, "n_trees_per_iteration_"):
         # HistGradientBoostingRegressor does not implement decision_path.
