@@ -1668,6 +1668,7 @@ def _knn_imputer_builder(
     n_neighbors: "INT",  # noqa: F821
     x: "FLOAT[s2, 2]",  # noqa: F821
     itype: int,
+    keep_empty_features: bool = False,
 ):
     n_cols = _fit_x.shape[1]
     init7_s1_1 = np.array([1], dtype=np.int64)
@@ -1711,6 +1712,9 @@ def _knn_imputer_builder(
             n_neighbors,
             domain="local_domain",
         )
+    if keep_empty_features:
+        zero = np.array([0], dtype=_fit_x.dtype)
+        return op.Where(_valid_mask, x, zero, outputs=["output_0"])
     return op.Compress(x, _valid_mask, axis=1, outputs=["output_0"])
 
 
@@ -1754,6 +1758,7 @@ def convert_knn_imputer(
         np.array(knn_op.n_neighbors, dtype=np.int64),
         operator.inputs[0].full_name,
         itype=proto_type,
+        keep_empty_features=getattr(knn_op, "keep_empty_features", False),
     )
     make_dict_idx_map(container, Scope("LF1"), itype=proto_type)
     make_dist_nan_euclidean(container, Scope("LF2"), itype=proto_type)

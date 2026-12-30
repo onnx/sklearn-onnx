@@ -1830,6 +1830,16 @@ class TestNearestNeighbourConverter(unittest.TestCase):
         res = sess.run([output_name], {input_name: input_data})
         assert_almost_equal(dataft[:2], res[0][:2])
 
+    @unittest.skipIf(TARGET_OPSET < 18, reason="not available")
+    def test_knn_imputer_keep_empty_features(self):
+        x = numpy.array([[1, numpy.nan], [numpy.nan, 5]], dtype=numpy.float32)
+        model = KNNImputer(keep_empty_features=True).fit(x[:1])
+        onx = to_onnx(model, x, target_opset=TARGET_OPSET)
+        sess = InferenceSession(
+            onx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        assert_almost_equal(model.transform(x), sess.run(None, {"X": x})[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
