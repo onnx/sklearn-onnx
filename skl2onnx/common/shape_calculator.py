@@ -82,6 +82,13 @@ def _infer_linear_classifier_output_types(operator):
     else:
         update_prob_type = None
 
+    # RidgeClassifier has no attribute multilabel_, its label binarizer
+    # tells whether the target was multilabel.
+    is_multilabel = (
+        getattr(getattr(op, "_label_binarizer", None), "y_type_", None)
+        == "multilabel-indicator"
+    )
+
     number_of_classes = len(class_labels)
     if all(isinstance(i, np.ndarray) for i in class_labels):
         class_labels = np.concatenate(class_labels)
@@ -90,6 +97,7 @@ def _infer_linear_classifier_output_types(operator):
             [N, len(op.classes_)]
             if (
                 getattr(op, "multilabel_", False)
+                or is_multilabel
                 or (
                     isinstance(op.classes_, list)
                     and isinstance(op.classes_[0], np.ndarray)
@@ -121,6 +129,7 @@ def _infer_linear_classifier_output_types(operator):
             [N, len(op.classes_)]
             if (
                 getattr(op, "multilabel_", False)
+                or is_multilabel
                 or (
                     isinstance(op.classes_, list)
                     and isinstance(op.classes_[0], np.ndarray)

@@ -2,6 +2,9 @@
 
 ## 1.22.0
 
+* Convert RidgeClassifier and RidgeClassifierCV fitted on a multilabel target
+  with two labels instead of producing a model onnxruntime cannot load, and
+  declare the label output with one column per label.
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
