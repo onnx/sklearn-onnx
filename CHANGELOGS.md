@@ -2,6 +2,9 @@
 
 ## 1.22.0
 
+* CountVectorizer and TfidfVectorizer with the default `token_pattern` drop
+  one-letter words as scikit-learn does, so n-grams that span them are counted
+  [#1405](https://github.com/onnx/sklearn-onnx/pull/1405).
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`

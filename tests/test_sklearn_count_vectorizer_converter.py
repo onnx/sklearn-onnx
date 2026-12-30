@@ -8,7 +8,9 @@ import unittest
 import sys
 import packaging.version as pv
 import numpy
+from numpy.testing import assert_almost_equal
 import onnx
+from onnxruntime import InferenceSession
 from sklearn.feature_extraction.text import CountVectorizer
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import StringTensorType
@@ -190,6 +192,27 @@ class TestSklearnCountVectorizer(unittest.TestCase):
                 model_onnx,
                 basename="SklearnCountVectorizer11Locale-OneOff-SklCol",
             )
+
+    @unittest.skipIf(TARGET_OPSET < 10, reason="not available")
+    def test_model_count_vectorizer_ngram_single_char_word(self):
+        # The default token_pattern drops one-letter words before building
+        # n-grams, so "cat a sat" contains the bigram "cat sat".
+        corpus = numpy.array(["the cat a sat on a mat", "A dog, a DOG!", "x y z"])
+        for ngram_range in [(1, 2), (2, 3)]:
+            with self.subTest(ngram_range=ngram_range):
+                vect = CountVectorizer(ngram_range=ngram_range).fit(corpus)
+                model_onnx = convert_sklearn(
+                    vect,
+                    "CountVectorizer",
+                    [("input", StringTensorType([None]))],
+                    target_opset=TARGET_OPSET,
+                )
+                sess = InferenceSession(
+                    model_onnx.SerializeToString(),
+                    providers=["CPUExecutionProvider"],
+                )
+                got = sess.run(None, {"input": corpus})[0]
+                assert_almost_equal(got, vect.transform(corpus).toarray())
 
 
 if __name__ == "__main__":
