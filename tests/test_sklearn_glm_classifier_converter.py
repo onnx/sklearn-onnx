@@ -877,6 +877,34 @@ class TestGLMClassifierConverter(unittest.TestCase):
             X_test, model, model_onnx, basename="SklearnRidgeClassifierCVMultiLabel"
         )
 
+    def test_model_ridge_classifier_multilabel(self):
+        rng = np.random.RandomState(0)
+        X = rng.randn(60, 3).astype(np.float32)
+        for n_labels in (2, 3):
+            y = (X[:, :n_labels] + rng.randn(60, n_labels) > 0).astype(np.int64)
+            for cls in (linear_model.RidgeClassifier, linear_model.RidgeClassifierCV):
+                for fit_intercept in (True, False):
+                    with self.subTest(
+                        n_labels=n_labels, cls=cls, fit_intercept=fit_intercept
+                    ):
+                        model = cls(fit_intercept=fit_intercept).fit(X, y)
+                        model_onnx = convert_sklearn(
+                            model,
+                            initial_types=[("input", FloatTensorType([None, 3]))],
+                            target_opset=TARGET_OPSET,
+                        )
+                        label_shape = model_onnx.graph.output[0].type.tensor_type.shape
+                        self.assertEqual(label_shape.dim[1].dim_value, n_labels)
+                        sess = InferenceSession(
+                            model_onnx.SerializeToString(),
+                            providers=["CPUExecutionProvider"],
+                        )
+                        label, scores = sess.run(None, {"input": X})
+                        np.testing.assert_array_equal(label, model.predict(X))
+                        assert_almost_equal(
+                            scores, model.decision_function(X), decimal=5
+                        )
+
     @unittest.skipIf(TARGET_OPSET < 11, reason="not available")
     @ignore_warnings(category=(DeprecationWarning, ConvergenceWarning))
     def test_model_classifier_multi_zipmap_columns(self):
