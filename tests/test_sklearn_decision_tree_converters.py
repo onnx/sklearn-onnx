@@ -4,7 +4,8 @@
 import unittest
 import packaging.version as pv
 import numpy as np
-from numpy.testing import assert_almost_equal
+from numpy.testing import assert_almost_equal, assert_array_equal
+from onnx.reference import ReferenceEvaluator
 from pandas import DataFrame
 import sklearn
 from sklearn.tree import (
@@ -13,10 +14,16 @@ from sklearn.tree import (
     ExtraTreeClassifier,
     ExtraTreeRegressor,
 )
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    ExtraTreesRegressor,
+    RandomForestClassifier,
+    RandomForestRegressor,
+)
 from sklearn.datasets import make_classification, make_regression
 from skl2onnx.common.data_types import (
     BooleanTensorType,
+    DoubleTensorType,
     FloatTensorType,
     Int64TensorType,
 )
@@ -508,6 +515,163 @@ class TestSklearnDecisionTreeModels(unittest.TestCase):
         dump_data_and_model(
             X, model, model_onnx, basename="SklearnDecisionTreeRegressorNan-Dec4"
         )
+
+
+@unittest.skipIf(
+    _sklearn_version() < pv.Version("1.10"),
+    reason="categorical_features was added in scikit-learn 1.10",
+)
+class TestSklearnTreeCategoricalFeatures(unittest.TestCase):
+    # Not consecutive, one of them above 32 and one negative.
+    categories = np.array([-3, 2, 3, 7, 10, 40, 41, 100])
+
+    def _data(self, dtype, missing):
+        rng = np.random.default_rng(0)
+        codes = rng.integers(0, len(self.categories), size=(400, 2))
+        effect = np.array([0, 5, -3, 4, -1, 2, -4, 1])
+        number = rng.normal(size=400)
+        y = effect[codes[:, 0]] - effect[codes[:, 1]] + number
+        X = np.column_stack(
+            [self.categories[codes[:, 0]], number, self.categories[codes[:, 1]]]
+        ).astype(dtype)
+        if missing:
+            X[::7, 0] = np.nan
+        # 5 is not a known category.
+        X_test = np.vstack([X, [[5, 0, 2], [2, 0, 5], [np.nan, 0, np.nan]]])
+        return X, y, X_test.astype(dtype)
+
+    def _models(self):
+        kwargs = dict(categorical_features=[0, 2], max_depth=6, random_state=0)
+        return [
+            DecisionTreeClassifier(**kwargs),
+            DecisionTreeRegressor(**kwargs),
+            ExtraTreeClassifier(**kwargs),
+            ExtraTreeRegressor(**kwargs),
+            RandomForestClassifier(n_estimators=5, **kwargs),
+            RandomForestRegressor(n_estimators=5, **kwargs),
+            ExtraTreesClassifier(n_estimators=5, **kwargs),
+            ExtraTreesRegressor(n_estimators=5, **kwargs),
+        ]
+
+    def _run(self, model, X, tensor_type=FloatTensorType, reference=False, **options):
+        is_classifier = hasattr(model, "classes_")
+        if is_classifier:
+            options["zipmap"] = False
+        onx = convert_sklearn(
+            model,
+            initial_types=[("X", tensor_type([None, X.shape[1]]))],
+            options={id(model): options} if options else None,
+            target_opset=TARGET_OPSET,
+        )
+        if reference:
+            return ReferenceEvaluator(onx).run(None, {"X": X})
+        sess = InferenceSession(
+            onx.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        return sess.run(None, {"X": X})
+
+    def _check_categorical_splits(self, models, dtype, tensor_type):
+        for missing in (False, True):
+            X, y, X_test = self._data(dtype, missing)
+            for model in models:
+                with self.subTest(model=type(model).__name__, missing=missing):
+                    is_classifier = "Classifier" in type(model).__name__
+                    model.fit(X, y > 0 if is_classifier else y)
+                    got = self._run(model, X_test, tensor_type)
+                    if is_classifier:
+                        expected = model.predict_proba(X_test)
+                        assert_almost_equal(expected, got[1], decimal=5)
+                    else:
+                        expected = model.predict(X_test)
+                        assert_almost_equal(expected, got[0].ravel(), decimal=4)
+
+    def test_categorical_splits_float(self):
+        self._check_categorical_splits(self._models(), np.float32, FloatTensorType)
+
+    def test_categorical_splits_double(self):
+        # The other models return float probabilities or predictions declared as
+        # double, with or without categorical features.
+        model = RandomForestClassifier(
+            n_estimators=5, categorical_features=[0, 2], max_depth=6, random_state=0
+        )
+        self._check_categorical_splits([model], np.float64, DoubleTensorType)
+
+    def test_categorical_splits_deep_tree(self):
+        # onnxruntime 1.23 never loads this model if the nodes looking for the
+        # categories of a split are consecutive BRANCH_EQ.
+        rng = np.random.default_rng(0)
+        X = rng.integers(1, 25, size=(3000, 3)).astype(np.float32)
+        y = rng.normal(size=3000)
+        model = DecisionTreeRegressor(categorical_features=[0, 1, 2], random_state=0)
+        model.fit(X, y)
+        got = self._run(model, X)
+        assert_almost_equal(model.predict(X), got[0].ravel(), decimal=5)
+
+    def test_categorical_splits_default_forests(self):
+        # Splits of the same feature follow each other and many leaves are equal:
+        # onnxruntime must not merge a split with the next one.
+        rng = np.random.default_rng(0)
+        X = np.column_stack([rng.integers(1, 9, 800), rng.integers(1, 7, 800)])
+        y = X[:, 0] * X[:, 1] % 3
+        X = X.astype(np.float32)
+        for model in (
+            ExtraTreesClassifier(categorical_features=[0, 1], random_state=0),
+            RandomForestRegressor(categorical_features=[0, 1], random_state=0),
+        ):
+            with self.subTest(model=type(model).__name__):
+                got = self._run(model.fit(X, y), X)
+                if hasattr(model, "classes_"):
+                    assert_almost_equal(model.predict_proba(X), got[1], decimal=5)
+                else:
+                    assert_almost_equal(model.predict(X), got[0].ravel(), decimal=5)
+
+    def test_categorical_splits_reference_evaluator(self):
+        # onnxruntime accepts a NaN for BRANCH_NEQ, the ONNX specifications only do
+        # if nodes_missing_value_tracks_true is 1.
+        X, y, X_test = self._data(np.float32, True)
+        model = DecisionTreeRegressor(categorical_features=[0, 2], random_state=0)
+        model.fit(X, y)
+        got = self._run(model, X_test, reference=True)
+        assert_almost_equal(model.predict(X_test), got[0].ravel(), decimal=4)
+
+    def test_categorical_splits_decision_leaf_and_path(self):
+        X, y, X_test = self._data(np.float32, True)
+        model = DecisionTreeRegressor(
+            categorical_features=[0, 2], max_depth=5, random_state=0
+        ).fit(X, y)
+        got = self._run(model, X_test, decision_leaf=True, decision_path=True)
+        path = binary_array_to_string(model.decision_path(X_test).todense())
+        assert_array_equal(np.ravel(path), got[1].ravel())
+        assert_array_equal(model.apply(X_test), got[2].ravel())
+
+    def _check_not_supported(self, X, y, dtype, tensor_type):
+        model = RandomForestClassifier(
+            n_estimators=2, categorical_features=[0], random_state=0
+        ).fit(X, y)
+        with self.assertRaisesRegex(NotImplementedError, "categor"):
+            self._run(model, np.zeros((1, 1), dtype=dtype), tensor_type)
+
+    def test_categorical_splits_not_supported(self):
+        X, y, _ = self._data(np.float32, False)
+        X_text = np.array([["a"], ["b"]] * 200, dtype=object)
+        self._check_not_supported(X_text, y > 0, np.float32, FloatTensorType)
+        # Two categories become equal once cast to float32.
+        X_large = 2.0**24 + np.arange(400)[:, None] % 8
+        self._check_not_supported(X_large, y > 0, np.float32, FloatTensorType)
+        # Multi-output classifiers use another converter.
+        model = ExtraTreesClassifier(
+            n_estimators=2, categorical_features=[0, 2], random_state=0
+        ).fit(X, np.column_stack([y > 0, y > 1]))
+        with self.assertRaisesRegex(NotImplementedError, "categor"):
+            self._run(model, X)
+
+    def test_categorical_splits_double_not_supported(self):
+        # The operators store the categories as float32, a double input is never
+        # equal to 0.1 or 2 ** 24 + 1.
+        y = self._data(np.float32, False)[1] > 0
+        codes = np.arange(400)[:, None] % 8
+        for X in (codes * 0.1, 2.0**24 + codes):
+            self._check_not_supported(X, y, np.float64, DoubleTensorType)
 
 
 if __name__ == "__main__":

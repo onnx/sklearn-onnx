@@ -18,6 +18,7 @@ from ..common.tree_ensemble import (
     add_tree_to_attribute_pairs_hist_gradient_boosting,
     get_default_tree_classifier_attribute_pairs,
     get_default_tree_regressor_attribute_pairs,
+    get_tree_categories,
 )
 from ..common.utils_classifier import get_label_classes
 from ..proto import onnx_proto
@@ -169,6 +170,9 @@ def convert_sklearn_random_forest_classifier(
                 "Model should have attribute 'estimators_' or '_predictors'."
             )
 
+        categories = (
+            get_tree_categories(op, dtype) if hasattr(op, "estimators_") else None
+        )
         for tree_id in range(estimator_count):
             if hasattr(op, "estimators_"):
                 tree = op.estimators_[tree_id].tree_
@@ -182,6 +186,7 @@ def convert_sklearn_random_forest_classifier(
                     True,
                     True,
                     dtype=dtype,
+                    categories=categories,
                 )
             else:
                 # HistGradientBoostClassifier
@@ -293,7 +298,16 @@ def convert_sklearn_random_forest_classifier(
             attrs["name"] = scope.get_unique_operator_name("%s_%d" % (op_type, i))
             attrs["n_targets"] = int(op.n_outputs_)
             add_tree_to_attribute_pairs(
-                attrs, True, tree.tree_, 0, 1.0, 0, False, True, dtype=dtype
+                attrs,
+                True,
+                tree.tree_,
+                0,
+                1.0,
+                0,
+                False,
+                True,
+                dtype=dtype,
+                categories=categories,
             )
 
             attrs["n_targets"] = 1
@@ -488,11 +502,21 @@ def convert_sklearn_random_forest_regressor_converter(
 
     # random forest calculate the final score by averaging over all trees'
     # outcomes, so all trees' weights are identical.
+    categories = get_tree_categories(op, dtype) if hasattr(op, "estimators_") else None
     for tree_id in range(estimator_count):
         if hasattr(op, "estimators_"):
             tree = op.estimators_[tree_id].tree_
             add_tree_to_attribute_pairs(
-                attrs, False, tree, tree_id, tree_weight, 0, False, True, dtype=dtype
+                attrs,
+                False,
+                tree,
+                tree_id,
+                tree_weight,
+                0,
+                False,
+                True,
+                dtype=dtype,
+                categories=categories,
             )
         else:
             # HistGradientBoostingRegressor
@@ -586,7 +610,16 @@ def convert_sklearn_random_forest_regressor_converter(
         attrs["name"] = scope.get_unique_operator_name("%s_%d" % (op_type, i))
         attrs["n_targets"] = int(op.n_outputs_)
         add_tree_to_attribute_pairs(
-            attrs, False, tree.tree_, 0, 1.0, 0, False, True, dtype=dtype
+            attrs,
+            False,
+            tree.tree_,
+            0,
+            1.0,
+            0,
+            False,
+            True,
+            dtype=dtype,
+            categories=categories,
         )
 
         attrs["n_targets"] = 1
