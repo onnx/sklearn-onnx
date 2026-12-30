@@ -4,6 +4,9 @@
 
 * Test and declare Python 3.14 support
   [#1350](https://github.com/onnx/sklearn-onnx/pull/1350).
+* Convert decision trees, random forests and extra trees fitted with
+  `categorical_features` (scikit-learn 1.10); the categorical splits were exported
+  as numerical splits and every sample went to the right child
 * Convert SimpleImputer when `missing_values` is an integer such as `0` or `-1`
   (or a numpy scalar) instead of raising "Unsupported proposed value"
   [#1332](https://github.com/onnx/sklearn-onnx/pull/1332).

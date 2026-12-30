@@ -24,6 +24,8 @@ from ..common.tree_ensemble import (
     add_tree_to_attribute_pairs,
     get_default_tree_classifier_attribute_pairs,
     get_default_tree_regressor_attribute_pairs,
+    get_tree_categories,
+    has_categorical_split,
     sklearn_threshold,
 )
 from ..common.utils_classifier import get_label_classes
@@ -52,6 +54,10 @@ def populate_tree_attributes(model, name, dtype):
     attrs["class_weights"] = []
     attrs["classlabels_int64s"] = list(range(model.tree_.node_count))
 
+    if has_categorical_split(model.tree_):
+        raise NotImplementedError(
+            "Multi-output classifiers with categorical splits cannot be converted."
+        )
     missing_go_to_left = getattr(model.tree_, "missing_go_to_left", None)
     for i in range(model.tree_.node_count):
         node_id = i
@@ -374,7 +380,16 @@ def convert_sklearn_decision_tree_classifier(
             raise ValueError("Labels must be all integers or all strings.")
 
         add_tree_to_attribute_pairs(
-            attrs, True, op.tree_, 0, 1.0, 0, True, True, dtype=dtype
+            attrs,
+            True,
+            op.tree_,
+            0,
+            1.0,
+            0,
+            True,
+            True,
+            dtype=dtype,
+            categories=get_tree_categories(op, dtype),
         )
         input_name = operator.input_full_names
         if isinstance(operator.inputs[0].type, BooleanTensorType):
@@ -528,7 +543,16 @@ def convert_sklearn_decision_tree_regressor(
     attrs["name"] = scope.get_unique_operator_name(op_type)
     attrs["n_targets"] = int(op.n_outputs_)
     add_tree_to_attribute_pairs(
-        attrs, False, op.tree_, 0, 1.0, 0, False, True, dtype=dtype
+        attrs,
+        False,
+        op.tree_,
+        0,
+        1.0,
+        0,
+        False,
+        True,
+        dtype=dtype,
+        categories=get_tree_categories(op, dtype),
     )
 
     if dtype is not None:
